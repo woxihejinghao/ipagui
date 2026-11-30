@@ -973,3 +973,32 @@ Notes_1.0_何静豪.ipa                        ← 账号没有 email 时用姓�
 **验证**：`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test ./internal/... ./cmd/...` 全绿；`go run ./cmd/selfcheck` 五项全 ✓；fork 侧把目录复制到临时位置跑 `go generate ./pkg/...` 生成上游 mock 后，`go test ./...` 17 个包全绿（含 994 个 appstore spec）。
 
 **诚实边界**：仍未用真实 Apple ID 跑一次登录/购买/下载；「接受更新条款」与「bag 作用域 storefront」两条新路径只过了上游单测，没有在真实账号上走过。
+
+### 8.28 2026-11-27：修「下载中的任务移除不了 → 这个 App 再也下不了新版」
+
+**起因**：用户反馈下载页「下载中」那条记录移除不了，于是同一个 App 一直下不了新版。读代码后确认这是两条路径叠出来的死锁：
+
+- 界面对 `running`/`pending` 的任务**不显示「移除」**（旧注释的理由是对的：记录删了，后台协程结束时还会 `SaveTask` 把它 upsert 回来）；
+- `Cancel` 只认内存里 `cancels[id]` 那个句柄，拿不到就直接报「该任务不在运行中，无法取消」。而账本里停在 `running` 却没有协程的**孤儿任务**有好几种来源：协程 panic、`GetTask` 失败提前 return、写库失败等。
+- 搜索页的下载按钮在 `activeTask(app)`（同 bundle、`versionId == ""`、状态是 `pending`/`running`）存在时是 `disabled` 的 —— 于是「状态卡住 ⇒ 按钮永远显示『下载中 x%』且点不动」。
+
+**改法**（`internal/services/download.go`、`frontend/src/DownloadsView.tsx`）：
+
+1. `Cancel` 的内存里没有句柄时不再报错，而是把非终态任务直接落成 `canceled`（`error_code=canceled`，说明「这条任务其实不在运行」），终态任务才报「已经结束，不需要取消」。
+2. `Remove` 允许任何状态：先从 `cancels` 取句柄并 `cancel()`，再 `DeleteTask`，然后**最多等 5 秒**（新增常量 `removeWait`）让协程真的退出 —— 它还占着容量为 1 的下载槽位，不退出后面的任务永远排不上；超时只发一条 `log:line` 警告，不把已删掉的记录算成失败。
+3. 新增墓碑 `removed map[string]struct{}`：`Remove` 时（仅当还有存活协程）登记 id，`persistAndEmit` 见到墓碑就直接跳过。协程退出前的最后一次写库因此不会把记录插回来；协程的清理 `defer` 会把墓碑一起删掉（墓碑只在有协程时登记，孤儿任务不会留下永久残留）。
+4. 新增 `dones map[string]chan struct{}`：`execute` 一开始登记自己的退出通道，`Cancel` / `Remove` 都能等到协程真正退出后再去动磁盘上的半成品（否则「删半成品」会和还在写的下载抢同一个 `.tmp`）。
+5. `execute` 补一层 `recover`：协程 panic 时把任务落成 `failed`（`error_code=crashed`）并发日志，而不是让状态永远停在 `running`。
+6. 前端：`running`/`pending` 也显示「移除」，点击时先确认「会先取消这次下载，再删任务记录」，确认后先调 `Cancel`（后端会等协程退出）再走原来的「半成品要不要一起删」流程；`Cancel` 成功后也立即 `load()` 刷新，提示文案从「已请求取消」改成「已取消」。
+
+**验证**：`go build ./...`、`go vet ./internal/services/`、`go test ./internal/...` 全绿；`npx tsc --noEmit` 与 `npm run build` 通过。新增 `internal/services/download_test.go`：`TestCancelOrphanTask`（账本里 `running`、内存无协程 → `Cancel` 落成 `canceled`；终态任务 `Cancel` 报错）、`TestPersistAndEmitSkipsRemovedTask`（墓碑拦住写回，用「runtime 为 nil 会 panic」来证明根本没走到 `SaveTask`）。
+
+**诚实边界**：没有在真机上复现「协程 panic / 不响应 ctx」这两种极端情况，5 秒等待与超时告警只做了编译与单测级验证；真实的「点移除 → 队列里下一条自动开始」也没跑过一次完整下载。若下载协程本身不响应 `context` 取消（上游 http 读卡死），移除后队列仍可能卡住，此时按提示重启应用。
+
+### 8.29 2026-11-27：搜索页不再显示「本地丢失」徽标
+
+**起因**：用户要求「搜索 不需要显示本地已丢失的提示」。搜索结果行的「本地已有 / 本地丢失」徽标来自 `ledger`（账本按 bundle id 建索引）：账本里有记录、但文件已经不在磁盘上时，会挂一个 `warn` 色的「本地丢失」。
+
+**改法**（`frontend/src/SearchView.tsx`）：徽标块只在 `ledger[app.bundleId]?.exists` 为真时渲染（条件从「账本里有这条」收紧为「文件还真在」）。文件丢失时**整块不显示**——连版本号一起隐藏，避免留下一个没有含义的孤立版本数字。「下载 → 已下载」页的「已丢失」徽标与「重新下载」入口保留不变（那里才是处理丢失文件的地方）。
+
+**验证**：`npx tsc --noEmit`、`npm run build` 通过；无头预览（`scripts/preview-ui.mjs`）**24/24 全绿**，截图在 `/tmp/ipagui-shots-search-badge/`。预览桩里 `com.apple.Pages` 那条 `exists: false` 的记录仍用于「已下载」页，不受影响。

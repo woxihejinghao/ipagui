@@ -837,19 +837,17 @@ export default function SearchView({ notify, onOpenDownloads }: Props) {
                                                 <div className="app-text">
                                                     <div>{app.name}</div>
                                                     <div className="muted mono">ID {app.id}</div>
-                                                    {ledger[app.bundleId] ? (
+                                                    {/* 只在磁盘上还真有这份文件时才提示「本地已有」：
+                                                        账本里那条记录文件已经不在了的话，搜索结果上挂一个
+                                                        「本地丢失」只会让人以为这里该有操作，真正的入口在
+                                                        「下载 → 已下载」。 */}
+                                                    {ledger[app.bundleId]?.exists ? (
                                                         <div
                                                             className="row"
                                                             style={{ marginTop: 2 }}
                                                             title={ledger[app.bundleId].path}
                                                         >
-                                                            <span
-                                                                className={`badge ${
-                                                                    ledger[app.bundleId].exists ? "good" : "warn"
-                                                                }`}
-                                                            >
-                                                                {ledger[app.bundleId].exists ? "本地已有" : "本地丢失"}
-                                                            </span>
+                                                            <span className="badge good">本地已有</span>
                                                             <span className="muted">
                                                                 {ledger[app.bundleId].version || "—"}
                                                             </span>

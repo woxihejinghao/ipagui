@@ -3,9 +3,11 @@ package services
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/milan/ipagui/internal/ipa"
+	"github.com/milan/ipagui/internal/store"
 )
 
 // 账本里记哪个版本号，决定了本地库那一列可不可读：
@@ -74,4 +76,59 @@ func TestRetryableDownloadError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 账本里停在 running/pending、内存里却没有协程的「孤儿任务」，以前既取消不掉
+// （报「不在运行中」）界面上又没有「移除」入口 —— 于是它一直卡着，同一个 App 的
+// 下载按钮永远显示「下载中」，再也下不了新版。Cancel 必须能把它收尾。
+func TestCancelOrphanTask(t *testing.T) {
+	lib, err := store.Open(filepath.Join(t.TempDir(), "library.db"))
+	if err != nil {
+		t.Fatalf("打开账本失败: %v", err)
+	}
+
+	defer func() { _ = lib.Close() }()
+
+	runtimeInstance := &Runtime{lib: lib}
+	service := NewDownloadService(runtimeInstance)
+	ctx := context.Background()
+
+	if _, err := lib.SaveTask(ctx, store.Task{ID: "orphan", State: store.TaskRunning}); err != nil {
+		t.Fatalf("写入任务失败: %v", err)
+	}
+
+	if err := service.Cancel("orphan"); err != nil {
+		t.Fatalf("取消孤儿任务应当成功，实际报错: %v", err)
+	}
+
+	task, err := lib.GetTask(ctx, "orphan")
+	if err != nil {
+		t.Fatalf("读取任务失败: %v", err)
+	}
+
+	if task.State != store.TaskCanceled {
+		t.Fatalf("孤儿任务状态 = %q, want %q", task.State, store.TaskCanceled)
+	}
+
+	// 已经结束的任务不该再被「取消」：那只是误导用户的假动作。
+	if _, err := lib.SaveTask(ctx, store.Task{ID: "done", State: store.TaskDone}); err != nil {
+		t.Fatalf("写入任务失败: %v", err)
+	}
+
+	if err := service.Cancel("done"); err == nil {
+		t.Fatal("取消已完成的任务应当报错")
+	}
+}
+
+// 移除任务后，后台协程还会再写一次状态（SaveTask 是 upsert）。墓碑没挡住的话，
+// 记录会「删掉又自己冒出来」，用户看到的就是「移除不了」。
+func TestPersistAndEmitSkipsRemovedTask(t *testing.T) {
+	service := NewDownloadService(nil)
+
+	service.mu.Lock()
+	service.removed["gone"] = struct{}{}
+	service.mu.Unlock()
+
+	// 走到 SaveTask 就会因为 runtime 为 nil 而 panic，能回来就说明被墓碑挡掉了。
+	service.persistAndEmit(store.Task{ID: "gone", State: store.TaskCanceled}, "已取消")
 }

@@ -30,6 +30,15 @@ type DownloadService struct {
 	cancels  map[string]context.CancelFunc
 	requests map[string]ipa.DownloadRequest
 
+	// dones 记「这条任务的后台协程什么时候真正退出」。移除一条还在跑的任务时
+	// 要等它一下：它占着容量为 1 的下载槽位，不退出后面的任务就永远排不上。
+	dones map[string]chan struct{}
+
+	// removed 是墓碑：任务记录已经删掉、但后台协程可能还没退出的 id。
+	// 协程退出前还会再写一次状态（SaveTask 是 upsert），没有这块墓碑记录就会
+	// 「删掉又自己冒出来」—— 这正是「移除不了」的另一半原因。
+	removed map[string]struct{}
+
 	// labels 记「这条任务是哪个显示版本」，只对「下载最新」有意义：
 	// 那种任务没有 externalVersionID，若不留这一笔，账本里的版本列只能是空的
 	// （用户最常走的恰恰是这条路，账本却答不上「我手里是哪个版本」）。
@@ -44,6 +53,8 @@ func NewDownloadService(runtimeInstance *Runtime) *DownloadService {
 		runtime:  runtimeInstance,
 		cancels:  map[string]context.CancelFunc{},
 		requests: map[string]ipa.DownloadRequest{},
+		dones:    map[string]chan struct{}{},
+		removed:  map[string]struct{}{},
 		labels:   map[string]string{},
 		sem:      make(chan struct{}, 1),
 	}
@@ -168,11 +179,45 @@ func (s *DownloadService) avoidClobber(path, bundleID string, appID int64) strin
 }
 
 func (s *DownloadService) execute(ctx context.Context, taskID string, req ipa.DownloadRequest) {
+	finish := make(chan struct{})
+
+	s.mu.Lock()
+	s.dones[taskID] = finish
+	s.mu.Unlock()
+
 	defer func() {
 		s.mu.Lock()
 		delete(s.cancels, taskID)
 		delete(s.labels, taskID)
+		delete(s.dones, taskID)
+		delete(s.removed, taskID)
 		s.mu.Unlock()
+
+		close(finish)
+	}()
+
+	// 协程里任何一次 panic 都会让任务永远停在 running：界面只剩「取消」，而取消
+	// 又找不到协程。这里兜住 panic，把任务落成可重试的失败态。
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+
+		s.runtime.Emit("log:line", map[string]any{
+			"level":   "error",
+			"message": fmt.Sprintf("下载任务 %s 的协程异常退出: %v", taskID, recovered),
+		})
+
+		task, err := s.runtime.Library().GetTask(s.runtime.CallContext(), taskID)
+		if err != nil || task.State.IsTerminal() {
+			return
+		}
+
+		task.State = store.TaskFailed
+		task.ErrorCode = "crashed"
+		task.ErrorMessage = fmt.Sprintf("下载协程异常退出：%v", recovered)
+		s.persistAndEmit(task, task.ErrorMessage)
 	}()
 
 	// 排队：容量 1 的信号量保证同一时刻只有一次下载在跑。
@@ -297,6 +342,10 @@ const (
 	autoRetryAttempts = 2
 	// autoRetryBackoff 是退避基数：第 1 次等 5 秒，第 2 次等 10 秒。
 	autoRetryBackoff = 5 * time.Second
+
+	// removeWait 是「移除正在下载的任务」时等协程退出的上限。
+	// 正常取消是毫秒级的事；超时只用于不响应 ctx 的极端情况，不能把界面卡死。
+	removeWait = 5 * time.Second
 )
 
 // downloadWithAutoRetry 跑一次下载，遇到「再试一次有意义」的错误就退避后重来。
@@ -391,6 +440,11 @@ func (s *DownloadService) finishCanceled(taskID string) {
 }
 
 func (s *DownloadService) persistAndEmit(task store.Task, message string) {
+	// 记录已经被「移除」了：协程退出前的这次写入会把任务重新插回列表，跳过。
+	if s.isRemoved(task.ID) {
+		return
+	}
+
 	saved, err := s.runtime.Library().SaveTask(s.runtime.CallContext(), task)
 	if err != nil {
 		s.runtime.Emit("log:line", map[string]any{"level": "error", "message": "写入任务状态失败: " + err.Error()})
@@ -425,17 +479,61 @@ func (s *DownloadService) List() ([]store.Task, error) {
 	return s.runtime.Library().ListTasks(s.runtime.CallContext())
 }
 
+// isRemoved 报告这条任务是否已经被移除（墓碑还在，说明后台协程可能还没退完）。
+func (s *DownloadService) isRemoved(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	_, ok := s.removed[id]
+
+	return ok
+}
+
+// doneChan 取任务协程的退出通知（没有协程在跑时为 nil）。
+func (s *DownloadService) doneChan(id string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.dones[id]
+}
+
 // Cancel 取消一条排队中或正在下载的任务。半成品（.tmp 与并行分片）会保留。
 func (s *DownloadService) Cancel(id string) error {
 	s.mu.Lock()
 	cancel, ok := s.cancels[id]
 	s.mu.Unlock()
 
-	if !ok {
-		return errors.New("该任务不在运行中，无法取消")
+	if ok {
+		cancel()
+
+		// 等协程真的退出：紧接着可能的「删半成品」不能跟还在写的下载抢同一个文件。
+		if done := s.doneChan(id); done != nil {
+			select {
+			case <-done:
+			case <-time.After(removeWait):
+			}
+		}
+
+		return nil
 	}
 
-	cancel()
+	// 内存里没有对应协程：这是「孤儿任务」（进程被杀、协程 panic、写库失败等），
+	// 账本却还停在 pending/running。以前这里直接报「不在运行中，无法取消」，而
+	// 界面对非终态任务又不给「移除」—— 于是这条任务永远卡在列表里，该 App 的
+	// 下载按钮也永远是「下载中」点不动。现在直接把它的状态判成已取消。
+	task, err := s.runtime.Library().GetTask(s.runtime.CallContext(), id)
+	if err != nil {
+		return err
+	}
+
+	if task.State.IsTerminal() {
+		return errors.New("任务已经结束，不需要取消")
+	}
+
+	task.State = store.TaskCanceled
+	task.ErrorCode = "canceled"
+	task.ErrorMessage = "已取消（这条任务其实不在运行，可能是上次退出留下的）"
+	s.persistAndEmit(task, task.ErrorMessage)
 
 	return nil
 }
@@ -500,16 +598,47 @@ func (s *DownloadService) Retry(id string) (store.Task, error) {
 }
 
 // Remove 从队列里移除任务记录（不动磁盘文件）。
+//
+// 任何状态都可以移除：正在下载的任务先取消再删。以前界面不给非终态任务「移除」，
+// 而取消又依赖内存里的协程句柄，一旦那条任务成了孤儿就再也删不掉。
 func (s *DownloadService) Remove(id string) error {
 	if err := s.runtime.EnsureReady(); err != nil {
 		return err
 	}
 
 	s.mu.Lock()
+	cancel, running := s.cancels[id]
+	done := s.dones[id]
+
+	if running {
+		s.removed[id] = struct{}{}
+	}
+
+	delete(s.cancels, id)
 	delete(s.requests, id)
+	delete(s.labels, id)
 	s.mu.Unlock()
 
-	return s.runtime.Library().DeleteTask(s.runtime.CallContext(), id)
+	if cancel != nil {
+		cancel()
+	}
+
+	err := s.runtime.Library().DeleteTask(s.runtime.CallContext(), id)
+
+	// 等后台协程退出再返回：它还占着唯一的下载槽位，不退出后面的任务永远排不上。
+	// 只是等待，不是错误 —— 记录已经删掉了，用户看到的就是「移除成功」。
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(removeWait):
+			s.runtime.Emit("log:line", map[string]any{
+				"level":   "warn",
+				"message": "已移除任务，但下载协程 " + removeWait.String() + " 内没有退出：它可能还占着下载队列；若后续任务一直排队，重启一下应用",
+			})
+		}
+	}
+
+	return err
 }
 
 // Reveal 在文件管理器里定位任务对应的文件。

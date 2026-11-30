@@ -82,7 +82,8 @@ export default function DownloadsView({ notify }: Props) {
     const cancel = async (id: string) => {
         try {
             await DownloadService.Cancel(id);
-            notify("已请求取消（半成品会保留）", "info");
+            notify("已取消（半成品会保留，可续传）", "info");
+            await load();
         } catch (reason) {
             notify(errText(reason));
         }
@@ -161,9 +162,31 @@ export default function DownloadsView({ notify }: Props) {
      * 以前这里只删任务记录，磁盘上那份 .tmp 半成品原地不动：任务一没，界面上就再
      * 也找不到能删它的入口，用户只能自己去下载目录翻。所以现在有半成品时把「删半成品」
      * 并进这一步，一次问清楚。
+     *
+     * 正在下载/排队的任务也能移除（后端会先取消再删）——「移除不了、于是这个 App
+     * 再也下不了新版」曾经就是这么卡住的。
      */
-    const remove = async (id: string) => {
+    const remove = async (task: store.Task) => {
+        const id = task.id;
+        const active = task.state === "running" || task.state === "pending";
+
         try {
+            if (active) {
+                const ok = await confirmDialog(
+                    `这条任务${task.state === "running" ? "正在下载" : "还在排队"}。\n\n` +
+                        "移除会先取消这次下载，再删掉任务记录；\n已经下过的半成品下面会再问你要不要一并删掉。\n\n" +
+                        "确定移除？",
+                    "移除下载中的任务",
+                );
+                if (!ok) {
+                    return;
+                }
+
+                // 先让后端取消并等协程退出，再动磁盘上的半成品：两条流程抢同一个 .tmp
+                // 会删出个「半成品又回魂」的文件。
+                await DownloadService.Cancel(id).catch(() => undefined);
+            }
+
             const size = await DownloadService.PartialSize(id).catch(() => 0);
             if (size > 0) {
                 const ok = await confirmDialog(
@@ -284,17 +307,15 @@ export default function DownloadsView({ notify }: Props) {
                                 </button>
                             </>
                         ) : null}
-                        {/* 运行中的任务不给「移除」：记录删了下载协程还在写文件，结束时
-                            又会把任务写回列表；要清就先把「取消」点了。 */}
-                        {task.state === "running" || task.state === "pending" ? null : (
-                            <button
-                                className="danger"
-                                onClick={() => void remove(task.id)}
-                                title="移除任务记录；磁盘上还有半成品时会问你要不要一起删"
-                            >
-                                移除
-                            </button>
-                        )}
+                        {/* 以前这里不给运行中的任务「移除」：记录删了协程还会写回。
+                            现在后端用墓碑 + 等待协程退出兜住了这种情况，任何状态都能移除。 */}
+                        <button
+                            className="danger"
+                            onClick={() => void remove(task)}
+                            title="移除任务记录；磁盘上还有半成品时会问你要不要一起删"
+                        >
+                            移除
+                        </button>
                     </div>
                 </td>
             </tr>
