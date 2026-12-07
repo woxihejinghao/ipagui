@@ -827,14 +827,21 @@ async function main() {
                 },
             },
             {
-                name: "17 下载页：删半成品 + 重试全部失败",
-                expect: ['"deletedPartial":true', '"toastAfterDelete":true', '"retriedAll":true',
-                    "重新排进队列"],
+                name: "17 下载页：失败行只剩续传/重试/移除，半成品清理并进「移除」",
+                // aec3a4f 把失败/取消行里的「半成品」「删半成品」两粒按钮删掉了，清理改成并进
+                // 「移除」一起问。这里断言两件事：那两粒按钮确实不在了；「移除」仍然会问半成品。
+                expect: ['"rowButtons":"续传/重试/移除"', '"partialButtons":false', '"retriedAll":true',
+                    "重试全部失败", '"retried":"demo-failed"', "这个任务还留着半成品", "已移除任务，并释放"],
                 async run() {
                     await clickSubTab("队列");
                     await sleep(600);
 
                     return await evaluate(`(async () => {
+                        const rowOf = (needle) => [...document.querySelectorAll(".content table tbody tr")]
+                            .find((tr) => tr.innerText.includes(needle));
+                        const buttonTexts = (node) => [...node.querySelectorAll("button")]
+                            .map((b) => b.textContent.trim());
+
                         window.__preview.addTask({
                             id: "demo-failed", appId: 5, bundleId: "com.milan.other", name: "没买过的付费软件",
                             platform: "iphone", versionId: "", outputPath: "/Users/milan/Downloads/demo.ipa",
@@ -844,20 +851,10 @@ async function main() {
                         });
                         await new Promise((r) => setTimeout(r, 700));
 
-                        const taskNames = window.__preview.tasks.map((item) => item.name).join(",");
-                        const confirms = [];
-                        window.__preview.confirm = (text) => { confirms.push(text); return true; };
-
-                        const row = [...document.querySelectorAll(".content table tbody tr")]
-                            .find((tr) => tr.innerText.includes("没买过的付费软件"));
-                        const rowButtons = (node) => [...node.querySelectorAll("button")]
-                            .map((b) => b.textContent.trim());
-                        const del = row ? [...row.querySelectorAll("button")]
-                            .find((b) => b.textContent.trim() === "删半成品") : null;
-                        const deletedPartial = Boolean(del);
-                        if (del) del.click();
-                        await new Promise((r) => setTimeout(r, 700));
-                        const toastAfterDelete = document.body.innerText.includes("已删掉半成品");
+                        // 失败行现在只剩「续传/重试」+「移除」，不该再有半成品相关的按钮。
+                        const row = rowOf("没买过的付费软件");
+                        const buttons = row ? buttonTexts(row) : [];
+                        const partialButtons = buttons.some((text) => text.includes("半成品"));
 
                         const retryAll = [...document.querySelectorAll(".content button")]
                             .find((b) => b.textContent.includes("重试全部失败"));
@@ -865,17 +862,31 @@ async function main() {
                         if (retryAll) retryAll.click();
                         await new Promise((r) => setTimeout(r, 900));
 
+                        // 半成品清理挪到「移除」里了：PartialSize 桩恒返回 1024，所以点移除必然问一句。
+                        window.__preview.addTask({
+                            id: "demo-failed-2", appId: 6, bundleId: "com.milan.other2", name: "没买过的付费软件二",
+                            platform: "iphone", versionId: "", outputPath: "/Users/milan/Downloads/demo2.ipa",
+                            state: "failed", bytesDone: 4096, bytesTotal: 20971520,
+                            errorCode: "network", errorMessage: "网络中断（演示二）",
+                            createdAt: "2026-10-16T17:12:00Z", updatedAt: "2026-10-16T17:13:00Z",
+                        });
+                        await new Promise((r) => setTimeout(r, 700));
+
+                        const confirms = [];
+                        window.__preview.confirm = (text) => { confirms.push(text); return true; };
+                        const second = rowOf("没买过的付费软件二");
+                        const removeButton = second ? [...second.querySelectorAll("button")]
+                            .find((b) => b.textContent.trim() === "移除") : null;
+                        if (removeButton) removeButton.click();
+                        await new Promise((r) => setTimeout(r, 900));
                         window.__preview.confirm = () => true;
+
                         return JSON.stringify({
-                            deletedPartial,
-                            toastAfterDelete,
+                            rowButtons: buttons.join("/"),
+                            partialButtons,
                             retriedAll,
                             retried: (window.__preview.retried || []).join(","),
                             confirms: confirms.join(" | "),
-                            rows: row ? rowButtons(row).join("/") : "NO ROW",
-                            taskNames,
-                            rowTexts: [...document.querySelectorAll(".content table tbody tr")]
-                                .map((tr) => tr.innerText.slice(0, 24)).join(" ;; "),
                         });
                     })()`);
                 },
