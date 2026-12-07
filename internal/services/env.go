@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -97,7 +98,21 @@ func (s *EnvService) Confirm(title, message string) (bool, error) {
 		return false, err
 	}
 
-	return selection == buttons[0], nil
+	return confirmAccepted(selection, buttons), nil
+}
+
+// confirmAccepted 判断 MessageDialog 的返回值是否代表「确定」。
+//
+// Wails 各平台返回的东西不一样：macOS / Linux 返回我们传入的自定义按钮文字，
+// Windows 的 MessageBox 不支持自定义按钮（固定「是/否」），返回的是 "Yes"/"No"。
+// 以前这里只比较 buttons[0]，于是 Windows 上所有确认框恒为 false ——「移除记录」
+// 点了确认也什么都不做。
+func confirmAccepted(selection string, buttons []string) bool {
+	if len(buttons) > 0 && selection == buttons[0] {
+		return true
+	}
+
+	return strings.EqualFold(selection, "yes") || strings.EqualFold(selection, "ok")
 }
 
 // ClientReady 由前端在挂载成功后调用，用来回答一个排障问题：

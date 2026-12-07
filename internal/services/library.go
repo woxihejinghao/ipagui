@@ -21,8 +21,10 @@ func NewLibraryService(runtimeInstance *Runtime) *LibraryService {
 
 // List 列出本地清单，并标注文件是否仍在磁盘上。
 //
-// 为什么要带 Exists：用户在访达里删掉文件是很常见的操作，界面必须能如实显示
-// 「记录还在、文件没了」，而不是等到点了「打开所在目录」才发现。
+// 文件已经不在磁盘上的记录不展示，并顺手从账本里删掉：用户在访达/资源管理器里
+// 删文件是很常见的操作，留着这些记录只会积一堆永远点不开的「已丢失」条目。
+// 权限等其它 Stat 错误仍然如实保留（Exists=true + Note），免得网络盘暂时不可用
+// 就把记录误删。
 func (s *LibraryService) List(filter store.EntryFilter) ([]LibraryEntry, error) {
 	if err := s.runtime.EnsureReady(); err != nil {
 		return nil, err
@@ -37,9 +39,20 @@ func (s *LibraryService) List(filter store.EntryFilter) ([]LibraryEntry, error) 
 	for _, entry := range entries {
 		item := LibraryEntry{Entry: entry}
 
-		if _, statErr := os.Stat(entry.Path); statErr == nil {
+		switch _, statErr := os.Stat(entry.Path); {
+		case statErr == nil:
 			item.Exists = true
-		} else if !errors.Is(statErr, os.ErrNotExist) {
+		case errors.Is(statErr, os.ErrNotExist):
+			// 文件没了：记录没有意义，删掉且不展示。
+			if delErr := s.runtime.Library().DeleteEntry(s.runtime.CallContext(), entry.ID); delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				s.runtime.Emit("log:line", map[string]any{
+					"level":   "warn",
+					"message": fmt.Sprintf("清理已丢失的记录失败（%s）：%v", entry.Path, delErr),
+				})
+			}
+
+			continue
+		default:
 			item.Exists = true // 权限等问题不要谎报「文件不存在」
 			item.Note = statErr.Error()
 		}

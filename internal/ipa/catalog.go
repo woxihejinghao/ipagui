@@ -221,8 +221,21 @@ func (s *Services) ListVersions(ctx context.Context, appID int64, bundleID strin
 	return VersionList{
 		App:                s.enrichAppView(ctx, account.StoreFront, toAppView(app)),
 		LatestVersionID:    output.LatestExternalVersionID,
-		VersionIdentifiers: output.ExternalVersionIdentifiers,
+		VersionIdentifiers: newestFirst(output.ExternalVersionIdentifiers),
 	}, nil
+}
+
+// newestFirst 返回倒序副本。
+//
+// Apple 的 softwareVersionExternalIdentifiers 是「从旧到新」排列的，最新版本排在最后；
+// 界面和 MCP 都希望先看到最新版本，所以在这里翻一次。用副本而不是原地 reverse，
+// 避免悄悄改掉上游返回的切片（上游测试也默认它是升序）。
+func newestFirst(ids []string) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[len(ids)-1-i] = id
+	}
+	return out
 }
 
 // VersionMetadata 是某个历史版本的元数据。

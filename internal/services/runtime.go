@@ -10,9 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	"github.com/majd/ipatool/v2/pkg/appstore"
@@ -214,35 +212,5 @@ func (r *Runtime) EnsureReady() error {
 		return errors.New("运行环境不可用：依赖未初始化")
 	}
 
-	return nil
-}
-
-// revealInFileManager 在系统文件管理器里高亮一个文件。
-//
-// 为什么不用 Wails 自带的 OpenInBrowserURL：那会在浏览器里打开，而这里的意图是
-// 「帮我在访达/资源管理器里定位到这个文件」，两者体验完全不同。
-func revealInFileManager(path string) error {
-	if path == "" {
-		return errors.New("路径为空")
-	}
-
-	var command *exec.Cmd
-
-	switch runtime.GOOS {
-	case "darwin":
-		command = exec.Command("open", "-R", path)
-	case "windows":
-		// explorer 的 /select 参数要求路径紧跟在逗号后面，不能有空格。
-		command = exec.Command("explorer", "/select,"+path)
-	default:
-		command = exec.Command("xdg-open", filepath.Dir(path))
-	}
-
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("打开文件管理器失败: %w", err)
-	}
-
-	// 刻意不 Wait：这些命令有的会立刻返回、有的会一直挂着（explorer 就是），
-	// 我们只需要把窗口唤起来，不需要等它退出。
 	return nil
 }

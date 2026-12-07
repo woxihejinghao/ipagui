@@ -214,15 +214,6 @@ export default function DownloadsView({ notify }: Props) {
         }
     };
 
-    const showPartial = async (id: string) => {
-        try {
-            const size = await DownloadService.PartialSize(id);
-            notify(size > 0 ? `已缓存半成品：${humanBytes(size)}` : "没有半成品文件", "info");
-        } catch (reason) {
-            notify(errText(reason));
-        }
-    };
-
     // 已完成的任务不再和「已下载」争同一块注意力：默认折叠，展开才有。
     const doneTasks = tasks.filter((task) => task.state === "done");
     const openTasks = tasks.filter((task) => task.state !== "done");
@@ -283,18 +274,9 @@ export default function DownloadsView({ notify }: Props) {
                             <button onClick={() => void cancel(task.id)}>取消</button>
                         ) : null}
                         {task.state === "failed" || task.state === "canceled" ? (
-                            <>
-                                <button className="primary" onClick={() => void retry(task.id)}>
-                                    续传/重试
-                                </button>
-                                <button onClick={() => void showPartial(task.id)}>半成品</button>
-                                <button
-                                    onClick={() => void clearPartial(task.id)}
-                                    title="只删半成品（.tmp 与并行分片），不重新下载；删完点「续传/重试」就是从零开始"
-                                >
-                                    删半成品
-                                </button>
-                            </>
+                            <button className="primary" onClick={() => void retry(task.id)}>
+                                续传/重试
+                            </button>
                         ) : null}
                         {task.state === "done" ? (
                             <>
