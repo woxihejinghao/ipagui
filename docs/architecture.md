@@ -1002,3 +1002,17 @@ Notes_1.0_何静豪.ipa                        ← 账号没有 email 时用姓�
 **改法**（`frontend/src/SearchView.tsx`）：徽标块只在 `ledger[app.bundleId]?.exists` 为真时渲染（条件从「账本里有这条」收紧为「文件还真在」）。文件丢失时**整块不显示**——连版本号一起隐藏，避免留下一个没有含义的孤立版本数字。「下载 → 已下载」页的「已丢失」徽标与「重新下载」入口保留不变（那里才是处理丢失文件的地方）。
 
 **验证**：`npx tsc --noEmit`、`npm run build` 通过；无头预览（`scripts/preview-ui.mjs`）**24/24 全绿**，截图在 `/tmp/ipagui-shots-search-badge/`。预览桩里 `com.apple.Pages` 那条 `exists: false` 的记录仍用于「已下载」页，不受影响。
+
+### 8.30 2026-12-07：删掉「下载 → 队列」里的「已完成」折叠块
+
+**起因**：用户要求——队列下面那个「已完成（N）」折叠块和「已下载」页职责重复，删掉；已经下完的东西统一去「已下载」看。
+
+**改法**（`frontend/src/DownloadsView.tsx`、`frontend/src/style.css`）：
+
+1. `done` 任务不再进队列页：`openTasks` 照旧排除 `done`，同时删掉 `<details className="card done-fold">` 那一整块，以及 `style.css` 里 `.done-fold` 的三条规则（含 summary 的 hover / [open]）。
+2. 行内那个 `task.state === "done"` 分支（「打开位置」/「清理半成品」）一并删除：这两个按钮只为折叠块里的已完成行服务，删掉折叠块后它们不可达；只为它们存在的 `reveal`、`clearPartial` 两个 helper 也一起删掉，不留死代码。队列行现在只有「取消」（running/pending）、「续传/重试」（failed/canceled）、「移除」（任何状态）。
+3. 空状态改成一句指路的话：「队列是空的：去「搜索」页下载；已经下完的包在「已下载」里」。不再区分「没有进行中的任务」——那个分支本来就是给折叠块兜底的。
+
+**验证**：`npx tsc --noEmit`、`npm run build` 通过；无头预览（`scripts/preview-ui.mjs`）**25/25 全绿**（含上一轮修好的用例 17）；`scripts/build-windows.ps1` 五步全过，真机 Wails 窗口启动后「队列」页只剩排队中/下载中的行。
+
+**诚实边界**：已完成任务不再出现在队列页，因此「清理半成品」这个只对已完成任务可见的入口没有了——`.tmp` 残留现在只能靠「移除」时的提示框顺手清掉，或者自己去下载目录删。若要保留这个能力，得在「已下载」页补一个入口，这次没做。

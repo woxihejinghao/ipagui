@@ -98,28 +98,6 @@ export default function DownloadsView({ notify }: Props) {
         }
     };
 
-    /** 把半成品（.tmp 与并行分片目录）删掉、把占的空间还给磁盘（不删成品 .ipa）。 */
-    const clearPartial = async (id: string) => {
-        try {
-            const size = await DownloadService.PartialSize(id);
-            if (size <= 0) {
-                notify("没有半成品要清理", "info");
-
-                return;
-            }
-
-            if (!(await confirmDialog(`删掉半成品 ${humanBytes(size)}？\n删了之后下一次就是从头下载；已经下完的 .ipa 不受影响。`, "清理半成品"))) {
-                return;
-            }
-
-            await DownloadService.ResetPartial(id);
-            notify(`已删掉半成品，释放 ${humanBytes(size)}`, "info");
-            await load();
-        } catch (reason) {
-            notify(errText(reason));
-        }
-    };
-
     // 失败了几个就一起重排：「重试」要一个一个点的话，几十个任务没法用。
     const retryAllFailed = async () => {
         const failed = tasks.filter((task) => task.state === "failed");
@@ -146,14 +124,6 @@ export default function DownloadsView({ notify }: Props) {
         }
 
         await load();
-    };
-
-    const reveal = async (id: string) => {
-        try {
-            await DownloadService.Reveal(id);
-        } catch (reason) {
-            notify(errText(reason));
-        }
     };
 
     /**
@@ -214,8 +184,8 @@ export default function DownloadsView({ notify }: Props) {
         }
     };
 
-    // 已完成的任务不再和「已下载」争同一块注意力：默认折叠，展开才有。
-    const doneTasks = tasks.filter((task) => task.state === "done");
+    // 队列只表示「过程」：done 的任务根本不列出来，结果统一看「已下载」。
+    // （以前这里还挂一个可展开的「已完成（N）」折叠块，和「已下载」页的职责重复。）
     const openTasks = tasks.filter((task) => task.state !== "done");
 
     const renderRow = (task: store.Task) => {
@@ -278,17 +248,6 @@ export default function DownloadsView({ notify }: Props) {
                                 续传/重试
                             </button>
                         ) : null}
-                        {task.state === "done" ? (
-                            <>
-                                <button onClick={() => void reveal(task.id)}>打开位置</button>
-                                <button
-                                    onClick={() => void clearPartial(task.id)}
-                                    title="万一还留着半成品，顺手把空间要回来"
-                                >
-                                    清理半成品
-                                </button>
-                            </>
-                        ) : null}
                         {/* 以前这里不给运行中的任务「移除」：记录删了协程还会写回。
                             现在后端用墓碑 + 等待协程退出兜住了这种情况，任何状态都能移除。 */}
                         <button
@@ -318,9 +277,7 @@ export default function DownloadsView({ notify }: Props) {
                     <button onClick={() => void load()}>刷新</button>
                 </div>
                 {openTasks.length === 0 ? (
-                    <div className="empty">
-                        {doneTasks.length > 0 ? "没有进行中的任务" : "队列是空的，去「搜索」页下载"}
-                    </div>
+                    <div className="empty">队列是空的：去「搜索」页下载；已经下完的包在「已下载」里</div>
                 ) : (
                     <table>
                         <thead>
@@ -335,23 +292,6 @@ export default function DownloadsView({ notify }: Props) {
                     </table>
                 )}
             </div>
-
-            {doneTasks.length > 0 ? (
-                <details className="card done-fold">
-                    <summary>已完成（{doneTasks.length}）</summary>
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>任务</th>
-                                <th>状态</th>
-                                <th style={{ width: 240 }}>进度</th>
-                                <th style={{ width: 250 }}>操作</th>
-                            </tr>
-                        </thead>
-                        <tbody>{doneTasks.map(renderRow)}</tbody>
-                    </table>
-                </details>
-            ) : null}
         </div>
     );
 }
