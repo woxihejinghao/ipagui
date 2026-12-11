@@ -182,6 +182,57 @@ func TestForkRetainsStorefrontRetry(t *testing.T) {
 	}
 }
 
+// TestForkRetainsAuthErrorSplit 盯第六件事：认证失败语义不能又退回「一律令牌过期」。
+//
+// 上游同步时最容易漏的是 normalizeDownloadFailure 与 owned-apps 的 403 分支：
+// 丢了不会编译失败，只会让临时 403 / 设备校验失败再次触发自动登出。
+func TestForkRetainsAuthErrorSplit(t *testing.T) {
+	dir := filepath.Join("..", "..", "third_party", "ipatool", "pkg", "appstore")
+
+	read := func(name string) string {
+		t.Helper()
+
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("读取 fork 的 %s 失败: %v", name, err)
+		}
+
+		return string(data)
+	}
+
+	purchase := read("appstore_purchase.go")
+	for _, symbol := range []string{"ErrSignInRequired", "ErrDeviceVerificationFailed"} {
+		if !strings.Contains(purchase, symbol) {
+			t.Errorf("appstore_purchase.go 里缺少 %s（认证失败拆分补丁丢了，按 FORK.md 重放）", symbol)
+		}
+	}
+
+	download := read("appstore_download.go")
+	for _, symbol := range []string{
+		"case FailureTypeSignInRequired:",
+		"case FailureTypeDeviceVerificationFailed:",
+		"case FailureTypeLicenseAlreadyExists:",
+	} {
+		if !strings.Contains(download, symbol) {
+			t.Errorf("appstore_download.go 里缺少 %q（失败类型被重新合并了）", symbol)
+		}
+	}
+
+	owned := read("appstore_owned_apps.go")
+	if !strings.Contains(owned, "ErrTemporarilyUnavailable") {
+		t.Error("appstore_owned_apps.go 里 403 没有降级成 ErrTemporarilyUnavailable（又会误登出）")
+	}
+
+	normalize := read("appstore_download_product.go")
+	if strings.Contains(normalize, "data.FailureType = FailureTypePasswordTokenExpired") {
+		t.Error("normalizeDownloadFailure 又把认证失败改写成 2034 了，上层无法区分")
+	}
+
+	if !strings.Contains(normalize, "data.FailureType = FailureTypeSignInRequired") {
+		t.Error("normalizeDownloadFailure 没有把 sign-in 文本归为 2042")
+	}
+}
+
 // TestPreflightRejectsUnwritableStateDir 证明自检不是「永远返回 OK」的摆设：
 // 状态目录不可写时，必须报 fail。
 func TestPreflightRejectsUnwritableStateDir(t *testing.T) {

@@ -23,8 +23,9 @@ type AuthStatus struct {
 	Message    string `json:"message,omitempty"`
 	// LoggedOut 表示「用户在本应用里主动退出过」，用来区分「从未登录」与「刚退出」。
 	LoggedOut bool `json:"loggedOut"`
-	// Expired 表示「因为 App Store 令牌失效被自动登出」，与主动退出区分开：
+	// Expired 表示「因为凭据/会话失效被自动登出」，与主动退出区分开：
 	// 界面要告诉用户重新登录，而不是「已退出登录（本机凭据仍保留）」。
+	// 具体是令牌过期还是 Apple 要求重新登录，由 Message 区分。
 	Expired bool `json:"expired"`
 }
 
@@ -40,10 +41,14 @@ func (s *AuthService) Status() (AuthStatus, error) {
 	if session.LoggedOut() {
 		status := AuthStatus{LoggedIn: false, LoggedOut: true}
 
-		if session.LoggedOutReason() == ipa.LogoutExpired {
+		switch session.LoggedOutReason() {
+		case ipa.LogoutExpired:
 			status.Expired = true
 			status.Message = "登录凭据已过期，请重新登录"
-		} else {
+		case ipa.LogoutSessionExpired:
+			status.Expired = true
+			status.Message = "登录会话已失效，请重新登录"
+		default:
 			status.Message = "已退出登录（本机凭据仍保留）"
 		}
 

@@ -1,6 +1,7 @@
 package ipa
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,6 +16,8 @@ type fakeDownloadStore struct {
 
 	account        appstore.Account
 	output         appstore.DownloadOutput
+	err            error
+	downloadCalls  int
 	replicated     bool
 	replicateInput appstore.ReplicateSinfInput
 }
@@ -28,7 +31,9 @@ func (f *fakeDownloadStore) Lookup(appstore.LookupInput) (appstore.LookupOutput,
 }
 
 func (f *fakeDownloadStore) Download(appstore.DownloadInput) (appstore.DownloadOutput, error) {
-	return f.output, nil
+	f.downloadCalls++
+
+	return f.output, f.err
 }
 
 func (f *fakeDownloadStore) ReplicateSinf(input appstore.ReplicateSinfInput) error {
@@ -78,6 +83,60 @@ func TestDownloadReplicatesSinf(t *testing.T) {
 
 	if len(store.replicateInput.Sinfs) != 1 {
 		t.Errorf("ReplicateSinf.Sinfs 数量 = %d，期望 1", len(store.replicateInput.Sinfs))
+	}
+}
+
+// TestDownloadRetryOnlyForExpiredToken 钉住下载内部重试策略：
+// 只有 2034 值得 Forget + 重读同一个 token 再试；2042 需要重新登录，
+// 1008/5002 不是凭据问题，三者都应只调用一次且不重试。
+func TestDownloadRetryOnlyForExpiredToken(t *testing.T) {
+	cases := []struct {
+		name          string
+		err           error
+		wantCalls     int
+		wantLoggedOut bool
+		wantReason    LogoutReason
+		wantCode      Code
+	}{
+		{"2034 token expired", appstore.ErrPasswordTokenExpired, maxDownloadAttempts, true, LogoutExpired, CodePasswordTokenExpired},
+		{"2042 sign in required", appstore.ErrSignInRequired, 1, true, LogoutSessionExpired, CodeSignInRequired},
+		{"1008 device verification", appstore.ErrDeviceVerificationFailed, 1, false, "", CodeDeviceVerificationFailed},
+		{"5002 license already exists", appstore.ErrLicenseAlreadyExists, 1, false, "", CodeLicenseAlreadyExists},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			deps := newTestDeps(t)
+			store := &fakeDownloadStore{
+				account: appstore.Account{Email: "tester@example.com"},
+				err:     testCase.err,
+			}
+			deps.Store = store
+
+			services := NewServices(deps)
+
+			_, err := services.Download(t.Context(), DownloadRequest{
+				BundleID:   "com.example.app",
+				OutputPath: filepath.Join(t.TempDir(), "App.ipa"),
+			}, nil)
+
+			var appError *AppError
+			if !errors.As(err, &appError) || appError.Code != testCase.wantCode {
+				t.Fatalf("错误码 = %v，期望 %s", err, testCase.wantCode)
+			}
+
+			if store.downloadCalls != testCase.wantCalls {
+				t.Errorf("Download 调用次数 = %d，期望 %d", store.downloadCalls, testCase.wantCalls)
+			}
+
+			if got := services.Session().LoggedOut(); got != testCase.wantLoggedOut {
+				t.Errorf("LoggedOut = %v，期望 %v", got, testCase.wantLoggedOut)
+			}
+
+			if got := services.Session().LoggedOutReason(); got != testCase.wantReason {
+				t.Errorf("登出原因 = %q，期望 %q", got, testCase.wantReason)
+			}
+		})
 	}
 }
 

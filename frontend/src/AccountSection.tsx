@@ -269,7 +269,7 @@ export default function AccountSection({ env, auth, refresh, notify }: Props) {
                         </div>
                         {auth?.expired ? (
                             <div className="notice bad">
-                                App Store 令牌已过期，当前账号已自动退出。重新登录即可继续（本机凭据仍在钥匙串里，
+                                {auth.message || "登录状态已失效"}。当前账号已自动退出，重新登录即可继续（本机凭据仍在钥匙串里，
                                 不需要重新下载签名器）。
                             </div>
                         ) : null}

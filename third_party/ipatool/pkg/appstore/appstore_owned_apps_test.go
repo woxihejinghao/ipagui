@@ -517,14 +517,24 @@ var _ = Describe("owned-app DMAP parsing", func() {
 		Expect(err.Error()).To(ContainSubstring("exceeds remaining response length"))
 	})
 
-	It("rejects a protocol-level error status", func() {
+	It("treats a protocol-level 403 as temporarily unavailable", func() {
 		response := dmapTag("mlog", dmapUint32("mstt", gohttp.StatusForbidden))
 
 		err := ownedAppsDMAPStatusError("purchase history login", response)
 
 		Expect(err).To(HaveOccurred())
-		Expect(errors.Is(err, ErrPasswordTokenExpired)).To(BeTrue())
+		Expect(errors.Is(err, ErrTemporarilyUnavailable)).To(BeTrue())
+		Expect(errors.Is(err, ErrPasswordTokenExpired)).To(BeFalse())
 		Expect(err.Error()).To(ContainSubstring("DAAP status 403"))
+	})
+
+	It("treats an HTTP 403 as temporarily unavailable", func() {
+		err := ownedAppsResponseError("purchase history login", http.Result[[]byte]{StatusCode: gohttp.StatusForbidden})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, ErrTemporarilyUnavailable)).To(BeTrue())
+		Expect(errors.Is(err, ErrPasswordTokenExpired)).To(BeFalse())
+		Expect(err.Error()).To(ContainSubstring("HTTP 403"))
 	})
 
 	It("preserves a partial last page", func() {

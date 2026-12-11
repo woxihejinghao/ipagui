@@ -18,26 +18,28 @@ import (
 type Code string
 
 const (
-	CodeNotLoggedIn            Code = "not_logged_in"
-	CodeAuthCodeRequired       Code = "auth_code_required"
-	CodeAuthCodeRejected       Code = "auth_code_rejected"
-	CodeInvalidCredentials     Code = "invalid_credentials"
-	CodeAccountDisabled        Code = "account_disabled"
-	CodePasswordChanged        Code = "password_changed"
-	CodePasswordTokenExpired   Code = "password_token_expired"
-	CodeLicenseRequired        Code = "license_required"
-	CodeLicenseAlreadyExists   Code = "license_already_exists"
-	CodeSubscriptionRequired   Code = "subscription_required"
-	CodeTemporarilyUnavailable Code = "temporarily_unavailable"
-	CodePaidAppUnsupported     Code = "paid_app_unsupported"
-	CodeAppNotFound            Code = "app_not_found"
-	CodePassphraseRequired     Code = "keychain_passphrase_required"
-	CodeNetwork                Code = "network"
-	CodeDiskFull               Code = "disk_full"
-	CodePermission             Code = "permission"
-	CodeCanceled               Code = "canceled"
-	CodeActionRequired         Code = "action_required"
-	CodeUnknown                Code = "unknown"
+	CodeNotLoggedIn              Code = "not_logged_in"
+	CodeAuthCodeRequired         Code = "auth_code_required"
+	CodeAuthCodeRejected         Code = "auth_code_rejected"
+	CodeInvalidCredentials       Code = "invalid_credentials"
+	CodeAccountDisabled          Code = "account_disabled"
+	CodePasswordChanged          Code = "password_changed"
+	CodePasswordTokenExpired     Code = "password_token_expired"
+	CodeSignInRequired           Code = "sign_in_required"
+	CodeDeviceVerificationFailed Code = "device_verification_failed"
+	CodeLicenseRequired          Code = "license_required"
+	CodeLicenseAlreadyExists     Code = "license_already_exists"
+	CodeSubscriptionRequired     Code = "subscription_required"
+	CodeTemporarilyUnavailable   Code = "temporarily_unavailable"
+	CodePaidAppUnsupported       Code = "paid_app_unsupported"
+	CodeAppNotFound              Code = "app_not_found"
+	CodePassphraseRequired       Code = "keychain_passphrase_required"
+	CodeNetwork                  Code = "network"
+	CodeDiskFull                 Code = "disk_full"
+	CodePermission               Code = "permission"
+	CodeCanceled                 Code = "canceled"
+	CodeActionRequired           Code = "action_required"
+	CodeUnknown                  Code = "unknown"
 )
 
 // AppError 把一个底层错误翻译成「码 + 人话 + 建议动作 + 是否可重试」。
@@ -81,6 +83,8 @@ const (
 	markerLicenseNotFound    = "License not found"
 	markerPaidAppUnsupported = "purchasing paid apps is not supported"
 	markerNoUsableAuth       = "apple returned no usable authentication response"
+	// 下载/购买响应里 Apple 要求重新登录的文本（上游 normalize 通常已转成 2042，这里兜底）。
+	markerSignInRequired = "sign in to the itunes store"
 	// v2.8.1 起登录会动态发现店面（availableStorefronts），失败时包成这句。
 	markerStorefrontDiscovery = "failed to discover storefronts"
 	// 搜索/查找/下载都要先把账号的 StoreFront 映射成国家码，这一步失败就是这句
@@ -129,6 +133,14 @@ func MapError(err error) *AppError {
 		return appErr(CodePasswordTokenExpired, "登录凭据已过期",
 			"请重新登录（App Store 令牌已失效）", true, err)
 
+	case errors.Is(err, appstore.ErrSignInRequired):
+		return appErr(CodeSignInRequired, "登录会话已失效",
+			"请重新登录（App Store 要求重新登录）", false, err)
+
+	case errors.Is(err, appstore.ErrDeviceVerificationFailed):
+		return appErr(CodeDeviceVerificationFailed, "设备校验失败",
+			"本机的 Apple 设备身份校验没通过，请重试；若持续出现，重启应用后再试", true, err)
+
 	case errors.Is(err, appstore.ErrLicenseRequired):
 		return appErr(CodeLicenseRequired, "该应用需要先获取许可",
 			"开启「自动获取免费应用许可」后重试", true, err)
@@ -167,6 +179,7 @@ func MapError(err error) *AppError {
 	// 字符串判据兜底：上游把这些信息放在 Error 的 Metadata 里（未导出类型，
 	// 无法类型断言），只有 Error() 文本能拿到。
 	text := err.Error()
+	lowerText := strings.ToLower(text)
 
 	// 上游会把 HTTP 状态写进错误文本（SAP 签名器初始化时尤其常见：
 	// "exchange SAP setup message: apple returned 502 Bad Gateway"）。
@@ -198,6 +211,20 @@ func MapError(err error) *AppError {
 	case authDialogURLPattern.MatchString(text):
 		return appErr(CodeActionRequired, "Apple 要求在继续前先处理一个问题",
 			"请在浏览器打开："+authDialogURLPattern.FindString(text)+"，处理完再回来重试", false, err)
+
+	// 上游某些响应只把 "Sign in to the iTunes Store" 放在 customerMessage 里，
+	// 未转成 2042 时在这里兜底；它比 403 更需要用户重新登录，所以排在前。
+	case strings.Contains(lowerText, markerSignInRequired):
+		return appErr(CodeSignInRequired, "登录会话已失效",
+			"请重新登录（App Store 要求重新登录）", false, err)
+
+	// 403 常是 Store pod 返回的临时 HTML 页面（反爬 / 风控 / CDN），不是凭据失效。
+	// 真正的鉴权拒绝是 401（上游会直接给 ErrPasswordTokenExpired）；这里只降级成可重试。
+	case strings.Contains(text, "HTTP 403"),
+		strings.Contains(text, "status code: 403"),
+		strings.Contains(text, "status: 403"):
+		return appErr(CodeTemporarilyUnavailable, "App Store 暂时拒绝了这次请求（HTTP 403）",
+			"这通常是苹果侧的临时限制或风控页面，不是登录凭据失效；请稍后重试", true, err)
 
 	case strings.Contains(text, markerKeyringNotFound):
 		return appErr(CodeNotLoggedIn, "尚未登录", "请先登录 Apple ID", false, err)

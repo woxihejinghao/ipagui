@@ -173,9 +173,9 @@ var _ = Describe("AppStore (ListVersions)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the password-token-expired error", func() {
 			_, err := as.ListVersions(ListVersionsInput{})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ErrPasswordTokenExpired))
 		})
 	})
 
@@ -194,9 +194,9 @@ var _ = Describe("AppStore (ListVersions)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the sign-in-required error", func() {
 			_, err := as.ListVersions(ListVersionsInput{})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ErrSignInRequired))
 		})
 	})
 

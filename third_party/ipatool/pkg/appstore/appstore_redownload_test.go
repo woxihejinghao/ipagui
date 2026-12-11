@@ -208,7 +208,7 @@ var _ = Describe("Redownloading delisted iOS apps", func() {
 		},
 			Entry("missing license", FailureTypeLicenseNotFound, ErrLicenseRequired),
 			Entry("expired token", FailureTypePasswordTokenExpired, ErrPasswordTokenExpired),
-			Entry("sign in required", FailureTypeSignInRequired, ErrPasswordTokenExpired),
+			Entry("sign in required", FailureTypeSignInRequired, ErrSignInRequired),
 		)
 
 		It("does not send the fallback after cancellation during lookup", func() {

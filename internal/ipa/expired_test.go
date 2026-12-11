@@ -8,11 +8,12 @@ import (
 	"github.com/majd/ipatool/v2/pkg/appstore"
 )
 
-// expiredStore 模拟「钥匙串里的令牌已失效」：Search 一律返回上游的哨兵错误。
+// expiredStore 模拟「Search 返回指定错误」；err 为空时返回令牌过期。
 type expiredStore struct {
 	appstore.AppStore
 
 	account appstore.Account
+	err     error
 	calls   int
 }
 
@@ -22,6 +23,10 @@ func (f *expiredStore) AccountInfo() (appstore.AccountInfoOutput, error) {
 
 func (f *expiredStore) Search(appstore.SearchInput) (appstore.SearchOutput, error) {
 	f.calls++
+
+	if f.err != nil {
+		return appstore.SearchOutput{}, f.err
+	}
 
 	return appstore.SearchOutput{}, appstore.ErrPasswordTokenExpired
 }
@@ -41,7 +46,7 @@ func TestExpiredCredentialLogsOut(t *testing.T) {
 	services := NewServices(deps)
 
 	notified := 0
-	services.SetSessionExpiredHandler(func() { notified++ })
+	services.SetSessionExpiredHandler(func(LogoutReason) { notified++ })
 
 	_, err := services.Search(context.Background(), "wechat", 5, "iphone")
 	if err == nil {
@@ -77,6 +82,94 @@ func TestExpiredCredentialLogsOut(t *testing.T) {
 
 	if store.calls != 1 {
 		t.Fatalf("登出后不应再请求上游，实际调用 %d 次", store.calls)
+	}
+}
+
+// TestSignInRequiredLogsOutAsSessionExpired 确认 2042 也自动登出，
+// 但原因是「会话失效」，与 2034「令牌过期」区分开。
+func TestSignInRequiredLogsOutAsSessionExpired(t *testing.T) {
+	deps := newTestDeps(t)
+	deps.Store = &expiredStore{
+		account: appstore.Account{Email: "tester@example.com"},
+		err:     appstore.ErrSignInRequired,
+	}
+
+	services := NewServices(deps)
+
+	notified := 0
+
+	var gotReason LogoutReason
+
+	services.SetSessionExpiredHandler(func(reason LogoutReason) {
+		notified++
+		gotReason = reason
+	})
+
+	_, err := services.Search(context.Background(), "wechat", 5, "iphone")
+	if err == nil {
+		t.Fatal("需要重新登录时 Search 应该返回错误")
+	}
+
+	var appError *AppError
+	if !errors.As(err, &appError) || appError.Code != CodeSignInRequired {
+		t.Fatalf("错误码应为 sign_in_required，实际: %v", err)
+	}
+
+	if reason := services.Session().LoggedOutReason(); reason != LogoutSessionExpired {
+		t.Fatalf("登出原因 = %q，期望 %q", reason, LogoutSessionExpired)
+	}
+
+	if notified != 1 || gotReason != LogoutSessionExpired {
+		t.Fatalf("通知次数/原因 = %d/%q，期望 1/%q", notified, gotReason, LogoutSessionExpired)
+	}
+
+	_, err = services.Session().Credentials()
+	if !IsNotLoggedIn(err) || !hasMessage(err, "登录会话已失效") {
+		t.Fatalf("登出后的错误 = %v，期望「登录会话已失效」", err)
+	}
+}
+
+// TestNonCredentialFailuresDoNotLogOut 钉住本次修复：403、1008、5002
+// 都不是凭据失效，不能清掉登录态。
+func TestNonCredentialFailuresDoNotLogOut(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code Code
+	}{
+		{"403 forbidden", appstore.ErrTemporarilyUnavailable, CodeTemporarilyUnavailable},
+		{"1008 device verification", appstore.ErrDeviceVerificationFailed, CodeDeviceVerificationFailed},
+		{"5002 license already exists", appstore.ErrLicenseAlreadyExists, CodeLicenseAlreadyExists},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			deps := newTestDeps(t)
+			deps.Store = &expiredStore{
+				account: appstore.Account{Email: "tester@example.com"},
+				err:     testCase.err,
+			}
+
+			services := NewServices(deps)
+
+			notified := 0
+			services.SetSessionExpiredHandler(func(LogoutReason) { notified++ })
+
+			_, err := services.Search(context.Background(), "wechat", 5, "iphone")
+
+			var appError *AppError
+			if !errors.As(err, &appError) || appError.Code != testCase.code {
+				t.Fatalf("错误码 = %v，期望 %s", err, testCase.code)
+			}
+
+			if services.Session().LoggedOut() {
+				t.Fatalf("%s 不应触发自动登出", testCase.name)
+			}
+
+			if notified != 0 {
+				t.Fatalf("%s 不应广播登出事件，实际 %d 次", testCase.name, notified)
+			}
+		})
 	}
 }
 

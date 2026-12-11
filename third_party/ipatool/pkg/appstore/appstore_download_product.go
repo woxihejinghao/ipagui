@@ -169,7 +169,10 @@ func (t *appstore) sendDelistedDownload(ctx context.Context, redownload download
 	// 会通过 DownloadOutput.Sinfs 为空传到 GUI（SinfCount=0），由上层展示，
 	// 而不是在这里把一次可用的回退结果变成错误。
 
-	if entErr == nil || entRes.Data.FailureType == FailureTypePasswordTokenExpired ||
+	if entErr == nil ||
+		entRes.Data.FailureType == FailureTypePasswordTokenExpired ||
+		entRes.Data.FailureType == FailureTypeSignInRequired ||
+		entRes.Data.FailureType == FailureTypeDeviceVerificationFailed ||
 		entRes.Data.FailureType == FailureTypeLicenseNotFound {
 		return entRes, nil
 	}
@@ -215,20 +218,19 @@ func normalizeDownloadFailure(data downloadResult) downloadResult {
 		data.FailureType = strings.TrimSpace(fmt.Sprint(data.Metrics["messageCode"]))
 	}
 
-	if data.FailureType == FailureTypeSignInRequired || data.FailureType == FailureTypeDeviceVerificationFailed {
-		data.FailureType = FailureTypePasswordTokenExpired
-	}
-
 	if len(data.Items) > 0 {
 		return data
 	}
 
 	message := strings.Join(strings.Fields(data.CustomerMessage), " ")
 	if strings.EqualFold(message, "sign in to the itunes store") || strings.EqualFold(message, "sign-in required") {
-		data.FailureType = FailureTypePasswordTokenExpired
+		data.FailureType = FailureTypeSignInRequired
 	}
 
-	if data.FailureType == FailureTypePasswordTokenExpired {
+	// 认证类失败保持原样：上层据此区分 2034 / 2042 / 1008，不能统一改写成 2034。
+	if data.FailureType == FailureTypePasswordTokenExpired ||
+		data.FailureType == FailureTypeSignInRequired ||
+		data.FailureType == FailureTypeDeviceVerificationFailed {
 		return data
 	}
 

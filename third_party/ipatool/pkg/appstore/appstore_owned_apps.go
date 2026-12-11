@@ -338,9 +338,13 @@ func dmapString(name, value string) []byte {
 	return dmapTag(name, []byte(value))
 }
 
+// 401 才是凭据被拒；403 常见于 Store pod 的临时 HTML 页面 / 风控，不能据此登出。
 func ownedAppsResponseError(label string, result http.Result[[]byte]) error {
-	if result.StatusCode == gohttp.StatusUnauthorized || result.StatusCode == gohttp.StatusForbidden {
+	switch result.StatusCode {
+	case gohttp.StatusUnauthorized:
 		return fmt.Errorf("%w: %s request returned HTTP %d", ErrPasswordTokenExpired, label, result.StatusCode)
+	case gohttp.StatusForbidden:
+		return fmt.Errorf("%w: %s request returned HTTP %d", ErrTemporarilyUnavailable, label, result.StatusCode)
 	}
 
 	if result.StatusCode != gohttp.StatusOK {
@@ -356,8 +360,13 @@ func ownedAppsDMAPStatusError(label string, data []byte) error {
 		return fmt.Errorf("failed to parse %s response: %w", label, err)
 	}
 
-	if found && (status == gohttp.StatusUnauthorized || status == gohttp.StatusForbidden) {
-		return fmt.Errorf("%w: %s response returned DAAP status %d", ErrPasswordTokenExpired, label, status)
+	if found {
+		switch status {
+		case gohttp.StatusUnauthorized:
+			return fmt.Errorf("%w: %s response returned DAAP status %d", ErrPasswordTokenExpired, label, status)
+		case gohttp.StatusForbidden:
+			return fmt.Errorf("%w: %s response returned DAAP status %d", ErrTemporarilyUnavailable, label, status)
+		}
 	}
 
 	if found && status != gohttp.StatusOK {

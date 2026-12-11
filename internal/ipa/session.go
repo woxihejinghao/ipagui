@@ -25,6 +25,9 @@ const (
 	LogoutManual LogoutReason = "manual"
 	// LogoutExpired 是检测到 App Store 令牌（password token）已失效，被动登出。
 	LogoutExpired LogoutReason = "expired"
+	// LogoutSessionExpired 是 Apple 明确要求重新登录（failureType 2042），被动登出。
+	// 与 LogoutExpired 分开是为了让界面说「会话失效」而不是「令牌过期」。
+	LogoutSessionExpired LogoutReason = "session_expired"
 )
 
 // Session 管理登录态。
@@ -64,11 +67,14 @@ func (s *Session) Credentials() (appstore.Account, error) {
 		reason := s.logoutReason
 		s.mu.RUnlock()
 
-		if reason == LogoutExpired {
+		switch reason {
+		case LogoutExpired:
 			return appstore.Account{}, appErr(CodeNotLoggedIn, "登录凭据已过期", "请重新登录后继续", false, nil)
+		case LogoutSessionExpired:
+			return appstore.Account{}, appErr(CodeNotLoggedIn, "登录会话已失效", "请重新登录后继续", false, nil)
+		default:
+			return appstore.Account{}, appErr(CodeNotLoggedIn, "已退出登录", "重新登录后即可继续", false, nil)
 		}
-
-		return appstore.Account{}, appErr(CodeNotLoggedIn, "已退出登录", "重新登录后即可继续", false, nil)
 	}
 
 	cached := s.account
@@ -167,6 +173,12 @@ func (s *Session) Logout() {
 // 是令牌失效了」，而不是一句含糊的「已退出登录」。
 func (s *Session) LogoutExpired() {
 	s.logout(LogoutExpired)
+}
+
+// LogoutSessionExpired 是「Apple 明确要求重新登录」（2042）时的被动登出。
+// 与 LogoutExpired 行为一致，只是界面文案不同。
+func (s *Session) LogoutSessionExpired() {
+	s.logout(LogoutSessionExpired)
 }
 
 func (s *Session) logout(reason LogoutReason) {

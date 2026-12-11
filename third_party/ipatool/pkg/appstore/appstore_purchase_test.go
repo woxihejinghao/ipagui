@@ -168,13 +168,13 @@ var _ = Describe("AppStore (Purchase)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the sign-in-required error", func() {
 			err := as.Purchase(PurchaseInput{
 				Account: Account{
 					StoreFront: "143441",
 				},
 			})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ErrSignInRequired))
 		})
 	})
 
@@ -323,13 +323,13 @@ var _ = Describe("AppStore (Purchase)", func() {
 				}, nil)
 		})
 
-		It("returns password token expired error", func() {
+		It("returns device verification failed error", func() {
 			err := as.Purchase(PurchaseInput{
 				Account: Account{
 					StoreFront: "143441",
 				},
 			})
-			Expect(err).To(MatchError(ErrPasswordTokenExpired))
+			Expect(err).To(MatchError(ErrDeviceVerificationFailed))
 		})
 	})
 

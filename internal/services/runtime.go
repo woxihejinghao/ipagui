@@ -70,12 +70,18 @@ func NewRuntime(version string) *Runtime {
 	//
 	// auth:state 让顶部栏/账号卡片立刻变成未登录，purchases:invalidated
 	// 让前端的已购缓存跟着丢掉（后端缓存 ipa 层已自己作废）。
-	instance.svc.SetSessionExpiredHandler(func() {
+	instance.svc.SetSessionExpiredHandler(func(reason ipa.LogoutReason) {
+		message := "登录凭据已过期，请重新登录"
+		if reason == ipa.LogoutSessionExpired {
+			message = "登录会话已失效，请重新登录"
+		}
+
 		instance.Emit("auth:state", map[string]any{
 			"loggedIn": false,
 			"phase":    "expired",
 			"expired":  true,
-			"message":  "登录凭据已过期，请重新登录",
+			"reason":   string(reason),
+			"message":  message,
 		})
 		instance.Emit("purchases:invalidated", map[string]any{"reason": "expired"})
 	})

@@ -56,8 +56,12 @@ func (t *appstore) ListVersions(input ListVersionsInput) (ListVersionsOutput, er
 		return ListVersionsOutput{}, err
 	}
 
-	if res.Data.FailureType == FailureTypePasswordTokenExpired || res.Data.FailureType == FailureTypeSignInRequired {
+	if res.Data.FailureType == FailureTypePasswordTokenExpired {
 		return ListVersionsOutput{}, ErrPasswordTokenExpired
+	}
+
+	if res.Data.FailureType == FailureTypeSignInRequired {
+		return ListVersionsOutput{}, ErrSignInRequired
 	}
 
 	if res.Data.FailureType == FailureTypeLicenseNotFound {

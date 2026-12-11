@@ -8,7 +8,7 @@
 - 基线：上游 `main` 的 `3b02b4c55576562f2a55284cda9db9a4411d3067`（2026-11-17）
   —— 上游**尚未**为这些提交打 tag，最新 tag 仍是 `v2.8.1`
 - 上一版基线：`v2.8.1`（`3e84853`，2026-11-12）；更早是 `v2.8.0`（`72c47d5`，2026-11-08）
-- 本地改动共五处（见下）
+- 本地改动共六处（见下）
 
 v2.8.0 是一次认证链路的整体升级：新增本地 Anisette / machine provisioning
 （`internal/storeauth`）、把登录与商店请求改由模拟的 Apple Store 框架执行
@@ -146,6 +146,34 @@ prepare Apple authentication: install Apple provisioning root: download Apple ro
 main 起改成 bag 广告的 URL，参数化变成 `discoverAvailableStorefronts(endpoint string)`。
 **不打算上游化**（重试策略属于客户端偏好）。
 
+### 6. 认证失败语义拆分（`pkg/appstore/*.go`）
+
+上游把多种语义不同的失败都塞进 `ErrPasswordTokenExpired`，GUI 一旦看到它就自动登出，导致临时 403 / 设备校验失败也把用户踢下线。本地补丁新增两个导出哨兵并按真实语义分流：
+
+| 来源 | 旧结果 | 新结果 |
+| --- | --- | --- |
+| owned-apps HTTP / DAAP `401` | expired | `ErrPasswordTokenExpired`（不变） |
+| owned-apps HTTP / DAAP `403` | expired | `ErrTemporarilyUnavailable` |
+| `failureType 2034` | expired | `ErrPasswordTokenExpired`（不变） |
+| `failureType 2042` | expired | `ErrSignInRequired` |
+| `failureType 1008` | expired | `ErrDeviceVerificationFailed` |
+| `failureType 5002`（下载路径） | expired | `ErrLicenseAlreadyExists` |
+| terms `MZFinance.TermsCheckLoginRequired` | expired | `ErrSignInRequired` |
+| `normalizeDownloadFailure` 的 2042/1008 | 改写成 2034 | 保留原值 |
+| `normalizeDownloadFailure` 的 sign-in 文本 | 改写成 2034 | `2042`（`FailureTypeSignInRequired`） |
+
+落点：
+
+- `appstore_purchase.go`：新增 `ErrSignInRequired` / `ErrDeviceVerificationFailed`；purchase 的 2042/1008 分别返回新哨兵，2034 与密码变更仍返回 expired。
+- `appstore_download.go`：2034/2042/1008/5002 分四个分支返回对应哨兵。
+- `appstore_download_product.go`：`normalizeDownloadFailure` 不再折叠 2042/1008；`sendDelistedDownload` 可接受的 ent 回退失败类型加入 2042/1008。
+- `appstore_owned_apps.go`：HTTP / DAAP 403 改为 `ErrTemporarilyUnavailable`，401 不变。
+- `appstore_terms.go`、`appstore_get_version_metadata.go`、`appstore_list_versions.go`：2042 / 条款登录要求改为 `ErrSignInRequired`。
+
+**上游测试 fixture**：同步上游时要一并重放这些测试改动（都在 `pkg/appstore/`）：`appstore_download_test.go`、`appstore_redownload_test.go`、`appstore_delisted_download_test.go`、`appstore_purchase_test.go`、`appstore_owned_apps_test.go`、`appstore_get_version_metadata_test.go`、`appstore_list_versions_test.go`、`appstore_terms_test.go`。其中 `appstore_get_version_metadata_test.go` 使用 `Equal` 严格比较，最容易漏。
+
+**不打算上游化**（上游把 401/403 与下载失败类型折叠成 expired 是既有行为，改动会影响 CLI 语义；GUI 只需要自己的分流）。
+
 ## 为什么放在仓库里
 
 Go 的模块路径必须与 `go.mod` 一致。上游模块路径仍是
@@ -168,9 +196,9 @@ git archive 3b02b4c go.mod go.sum LICENSE pkg internal \
   | tar -x -C /path/to/IPA-GUI/third_party/ipatool
 ```
 
-同步后必须重放上面的补丁（**五处**，见「修复内容」；其中第 1 处还包括
+同步后必须重放上面的补丁（**六处**，见「修复内容」；其中第 1 处还包括
 `appstore_kbsync_test.go` 三处成功 fixture 的 `Sinfs` 与新增的
-`pkg/appstore/fork_helpers_test.go`），然后：
+`pkg/appstore/fork_helpers_test.go`；第 6 处还要重放上面列出的 8 个测试文件），然后：
 
 ```bash
 cd /path/to/IPA-GUI
@@ -227,6 +255,6 @@ go test ./pkg/appstore/
 
 本目录是 MIT 许可下的 ipatool 派生物：上游版权归 Majd Alfhaily，许可全文随上游源码保留在
 同目录的 `LICENSE`（不得删除）。本仓库对它的改动（上述 FairPlay 回退、FCS key UA、
-内置 Apple Root CA、认证响应追踪）同样以 MIT 授权，随本仓库整体分发。根目录 `NOTICE`
+内置 Apple Root CA、认证响应追踪、店面发现重试、认证失败语义拆分）同样以 MIT 授权，随本仓库整体分发。根目录 `NOTICE`
 记录了完整的归属关系、补丁清单，以及 `internal/store/profile/data_generated.go`
 属于上游生成数据这一事实。

@@ -68,14 +68,18 @@ func (t *appstore) Download(input DownloadInput) (DownloadOutput, error) {
 		return DownloadOutput{}, err
 	}
 
-	if res.Data.FailureType == FailureTypePasswordTokenExpired ||
-		res.Data.FailureType == FailureTypeSignInRequired ||
-		res.Data.FailureType == FailureTypeDeviceVerificationFailed ||
-		res.Data.FailureType == FailureTypeLicenseAlreadyExists {
+	// 仅 2034 是真正的 password token 失效。2042（要求重新登录）、1008（设备校验失败）
+	// 与 5002（许可已存在）语义不同：前者按会话失效处理，后两者不应触发自动登出。
+	switch res.Data.FailureType {
+	case FailureTypePasswordTokenExpired:
 		return DownloadOutput{}, ErrPasswordTokenExpired
-	}
-
-	if res.Data.FailureType == FailureTypeLicenseNotFound {
+	case FailureTypeSignInRequired:
+		return DownloadOutput{}, ErrSignInRequired
+	case FailureTypeDeviceVerificationFailed:
+		return DownloadOutput{}, ErrDeviceVerificationFailed
+	case FailureTypeLicenseAlreadyExists:
+		return DownloadOutput{}, ErrLicenseAlreadyExists
+	case FailureTypeLicenseNotFound:
 		return DownloadOutput{}, ErrLicenseRequired
 	}
 

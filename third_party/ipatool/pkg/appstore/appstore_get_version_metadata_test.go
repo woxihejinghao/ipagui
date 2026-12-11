@@ -291,7 +291,7 @@ var _ = Describe("AppStore (GetVersionMetadata)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the password-token-expired error", func() {
 			_, err := as.GetVersionMetadata(GetVersionMetadataInput{})
 			Expect(err).To(Equal(ErrPasswordTokenExpired))
 		})
@@ -312,9 +312,9 @@ var _ = Describe("AppStore (GetVersionMetadata)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the sign-in-required error", func() {
 			_, err := as.GetVersionMetadata(GetVersionMetadataInput{})
-			Expect(err).To(Equal(ErrPasswordTokenExpired))
+			Expect(err).To(Equal(ErrSignInRequired))
 		})
 	})
 

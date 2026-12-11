@@ -45,8 +45,12 @@ func (t *appstore) GetVersionMetadata(input GetVersionMetadataInput) (GetVersion
 		return GetVersionMetadataOutput{}, err
 	}
 
-	if res.Data.FailureType == FailureTypePasswordTokenExpired || res.Data.FailureType == FailureTypeSignInRequired {
+	if res.Data.FailureType == FailureTypePasswordTokenExpired {
 		return GetVersionMetadataOutput{}, ErrPasswordTokenExpired
+	}
+
+	if res.Data.FailureType == FailureTypeSignInRequired {
+		return GetVersionMetadataOutput{}, ErrSignInRequired
 	}
 
 	if res.Data.FailureType == FailureTypeLicenseNotFound {

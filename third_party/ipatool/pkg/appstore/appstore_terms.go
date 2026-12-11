@@ -113,7 +113,8 @@ func termsVersion(result termsResult) (json.RawMessage, error) {
 
 func checkTermsResponse(response http.Result[termsResult]) error {
 	if response.Data.ErrorMessageKey == "MZFinance.TermsCheckLoginRequired" {
-		return ErrPasswordTokenExpired
+		// 条款接口要求重新登录，等价于 2042；与真正的 token 失效（2034）区分开。
+		return ErrSignInRequired
 	}
 
 	if response.StatusCode != gohttp.StatusOK {

@@ -2,10 +2,13 @@ package ipa
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/majd/ipatool/v2/pkg/appstore"
 )
 
 // TestMapErrorMapsStorefrontDiscoveryFailure 钉住 v2.8.1 新增的登录失败路径。
@@ -23,6 +26,65 @@ func TestMapErrorMapsStorefrontDiscoveryFailure(t *testing.T) {
 
 	if !mapped.Retryable {
 		t.Error("店面发现失败是苹果侧/网络问题，应标记为可重试")
+	}
+}
+
+// TestMapErrorMapsSplitAuthFailures 钉住 fork 的第 6 处补丁：
+// 2034 / 2042 / 1008 必须映射成不同错误码，否则又会退化成「一律凭据过期」。
+func TestMapErrorMapsSplitAuthFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code Code
+	}{
+		{"token expired", appstore.ErrPasswordTokenExpired, CodePasswordTokenExpired},
+		{"sign in required", appstore.ErrSignInRequired, CodeSignInRequired},
+		{"device verification", appstore.ErrDeviceVerificationFailed, CodeDeviceVerificationFailed},
+		{"license already exists", appstore.ErrLicenseAlreadyExists, CodeLicenseAlreadyExists},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			wrapped := fmt.Errorf("failed to download: %w", testCase.err)
+
+			mapped := MapError(wrapped)
+			if mapped.Code != testCase.code {
+				t.Fatalf("Code = %s，期望 %s", mapped.Code, testCase.code)
+			}
+
+			if !errors.Is(mapped, testCase.err) {
+				t.Errorf("MapError 应保留错误链，实际无法 errors.Is 到 %v", testCase.err)
+			}
+		})
+	}
+}
+
+// TestMapErrorMapsForbiddenAsTransient 确认裸 HTTP 403 不会落进 unknown，
+// 更不会按凭据过期处理。
+func TestMapErrorMapsForbiddenAsTransient(t *testing.T) {
+	for _, text := range []string{
+		"received unexpected download status code: 403",
+		"purchase history login request returned HTTP 403",
+		"received unexpected redownload status: 403",
+	} {
+		mapped := MapError(errors.New(text))
+		if mapped.Code != CodeTemporarilyUnavailable {
+			t.Errorf("文本 %q 的 Code = %s，期望 %s", text, mapped.Code, CodeTemporarilyUnavailable)
+		}
+
+		if !mapped.Retryable {
+			t.Errorf("文本 %q 应标记为可重试", text)
+		}
+	}
+}
+
+// TestMapErrorPrefersSignInTextOverForbidden 确认同时带 403 与 sign-in 文案时，
+// 仍按「需要重新登录」处理，而不是降级成临时不可用。
+func TestMapErrorPrefersSignInTextOverForbidden(t *testing.T) {
+	mapped := MapError(errors.New("unexpected response (HTTP 403): Sign in to the iTunes Store"))
+
+	if mapped.Code != CodeSignInRequired {
+		t.Fatalf("Code = %s，期望 %s", mapped.Code, CodeSignInRequired)
 	}
 }
 

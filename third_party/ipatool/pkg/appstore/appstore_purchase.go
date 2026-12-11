@@ -11,10 +11,12 @@ import (
 )
 
 var (
-	ErrPasswordTokenExpired   = errors.New("password token is expired")
-	ErrLicenseAlreadyExists   = errors.New("license already exists")
-	ErrSubscriptionRequired   = errors.New("subscription required")
-	ErrTemporarilyUnavailable = errors.New("item is temporarily unavailable")
+	ErrPasswordTokenExpired     = errors.New("password token is expired")
+	ErrSignInRequired           = errors.New("sign in required")
+	ErrDeviceVerificationFailed = errors.New("device verification failed")
+	ErrLicenseAlreadyExists     = errors.New("license already exists")
+	ErrSubscriptionRequired     = errors.New("subscription required")
+	ErrTemporarilyUnavailable   = errors.New("item is temporarily unavailable")
 )
 
 type PurchaseInput struct {
@@ -120,10 +122,16 @@ func (t *appstore) purchaseWithParams(acc *Account, app App, guid string, pricin
 	}
 
 	if res.Data.FailureType == FailureTypePasswordTokenExpired ||
-		res.Data.FailureType == FailureTypeSignInRequired ||
-		res.Data.FailureType == FailureTypeDeviceVerificationFailed ||
 		res.Data.CustomerMessage == CustomerMessagePasswordChanged {
 		return ErrPasswordTokenExpired
+	}
+
+	if res.Data.FailureType == FailureTypeSignInRequired {
+		return ErrSignInRequired
+	}
+
+	if res.Data.FailureType == FailureTypeDeviceVerificationFailed {
+		return ErrDeviceVerificationFailed
 	}
 
 	if res.Data.FailureType == FailureTypeLicenseAlreadyExists {

@@ -35,6 +35,8 @@ are documented in third_party/ipatool/FORK.md:
      (off unless IPATOOL_AUTH_TRACE is set)
   5. Storefront discovery retry (3 attempts on 5xx/429/transport errors) in
      pkg/appstore/storefront.go
+  6. Authentication failure split in pkg/appstore/*.go (401/403, 2034/2042/1008/5002
+     are mapped to distinct errors instead of all being password-token expiry)
 
 Generated asset data
 --------------------

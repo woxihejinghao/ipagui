@@ -481,8 +481,8 @@ async function main() {
                 expect: [
                     '"who":"未登录"',
                     '"tab":"设置"',
-                    "App Store 令牌已过期",
                     "登录凭据已过期，请重新登录",
+                    "当前账号已自动退出",
                 ],
                 async run() {
                     // 先恢复成已登录（07c 已经把登录态切掉了）。
@@ -502,6 +502,50 @@ async function main() {
                         window.__emit("auth:state", {
                             loggedIn: false, phase: "expired", expired: true,
                             message: "登录凭据已过期，请重新登录",
+                        });
+                        return "emitted";
+                    })()`);
+                    await sleep(800);
+                    return await evaluate(`JSON.stringify({
+                        emit: ${JSON.stringify(emitted)},
+                        who: document.querySelector(".topbar .who").textContent.trim(),
+                        tab: document.querySelector(".tabs .tab.active").textContent.trim(),
+                        text: document.querySelector(".content").innerText,
+                        toast: document.querySelector(".toast")?.textContent.trim() || "",
+                    })`);
+                },
+            },
+            {
+                // 2042（Apple 要求重新登录）：也自动登出，但文案必须与 2034 的
+                // 「令牌过期」区分开，避免把所有认证失败都说成令牌失效。
+                name: "07e 会话失效：自动登出并提示会话已失效",
+                expect: [
+                    '"who":"未登录"',
+                    '"tab":"设置"',
+                    "登录会话已失效，请重新登录",
+                    "当前账号已自动退出",
+                ],
+                async run() {
+                    await evaluate(`(() => {
+                        Object.assign(window.__previewAuth, {
+                            loggedIn: true, email: "tester@example.com", name: "Tester",
+                            storeFront: "143441-1", message: "", loggedOut: false, expired: false,
+                        });
+                        window.go.services.AuthService.Status = async () => window.__previewAuth;
+                        return "restored";
+                    })()`);
+                    await click("刷新", ".topbar");
+                    await sleep(400);
+
+                    const emitted = await evaluate(`(() => {
+                        Object.assign(window.__previewAuth, {
+                            loggedIn: false, email: "", name: "", storeFront: "",
+                            message: "登录会话已失效，请重新登录", loggedOut: true, expired: true,
+                        });
+                        window.__emit("auth:state", {
+                            loggedIn: false, phase: "expired", expired: true,
+                            reason: "session_expired",
+                            message: "登录会话已失效，请重新登录",
                         });
                         return "emitted";
                     })()`);

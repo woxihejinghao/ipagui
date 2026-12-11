@@ -140,7 +140,7 @@ var _ = Describe("Automatic purchase terms acceptance", func() {
 		Entry("transport failure", http.Result[termsResult]{}, errors.New("fixture network failure")),
 	)
 
-	DescribeTable("preserves expired-token recovery during the terms flow", func(expiredAtAcceptance bool) {
+	DescribeTable("preserves sign-in-required recovery during the terms flow", func(expiredAtAcceptance bool) {
 		purchases.EXPECT().Send(gomock.Any()).Return(blocked, nil).Times(1)
 		expectBag()
 		expiration := http.Result[termsResult]{StatusCode: 200, Data: termsResult{ErrorMessageKey: "MZFinance.TermsCheckLoginRequired"}}
@@ -149,7 +149,7 @@ var _ = Describe("Automatic purchase terms acceptance", func() {
 		} else {
 			termClient.EXPECT().Send(gomock.Any()).Return(expiration, nil)
 		}
-		Expect(errors.Is(store.Purchase(input), ErrPasswordTokenExpired)).To(BeTrue())
+		Expect(errors.Is(store.Purchase(input), ErrSignInRequired)).To(BeTrue())
 	}, Entry("retrieving terms", false), Entry("accepting terms", true))
 
 	DescribeTable("does not act on unrelated or invalid purchase actions", func(kind, document, endpoint string) {

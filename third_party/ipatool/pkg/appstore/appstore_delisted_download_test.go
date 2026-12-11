@@ -190,7 +190,7 @@ var _ = Describe("Delisted app kbsync recovery", func() {
 		}}, nil)
 		actual, err := store.sendDelistedDownload(context.Background(), redownload, testEntDownloadEndpoint, account, app, guid)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(actual.Data.FailureType).To(Equal(FailureTypePasswordTokenExpired))
+		Expect(actual.Data.FailureType).To(Equal(FailureTypeSignInRequired))
 		Expect(generated).To(BeZero())
 	})
 
@@ -204,7 +204,8 @@ var _ = Describe("Delisted app kbsync recovery", func() {
 		Expect(actual.Data.FailureType).To(Equal(expected))
 	},
 		Entry("expired token", FailureTypePasswordTokenExpired, FailureTypePasswordTokenExpired),
-		Entry("sign-in required", FailureTypeSignInRequired, FailureTypePasswordTokenExpired),
+		Entry("sign-in required", FailureTypeSignInRequired, FailureTypeSignInRequired),
+		Entry("device verification failed", FailureTypeDeviceVerificationFailed, FailureTypeDeviceVerificationFailed),
 		Entry("missing license", FailureTypeLicenseNotFound, FailureTypeLicenseNotFound),
 	)
 
@@ -280,9 +281,9 @@ var _ = Describe("Download failure dialogs", func() {
 		Expect(normalizeDownloadFailure(result).FailureType).To(BeEmpty())
 	})
 
-	It("keeps authentication recovery when an error response also contains items", func() {
+	It("keeps device-verification failures when an error response also contains items", func() {
 		result := downloadResult{FailureType: FailureTypeDeviceVerificationFailed, Items: []downloadItemResult{{}}}
-		Expect(normalizeDownloadFailure(result).FailureType).To(Equal(FailureTypePasswordTokenExpired))
+		Expect(normalizeDownloadFailure(result).FailureType).To(Equal(FailureTypeDeviceVerificationFailed))
 	})
 
 	DescribeTable("normalizes plist dialogs and metric codes", func(body, expected string) {
@@ -291,10 +292,10 @@ var _ = Describe("Download failure dialogs", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(normalizeDownloadFailure(result).FailureType).To(Equal(expected))
 	},
-		Entry("numeric sign-in metric", `<key>metrics</key><dict><key>messageCode</key><integer>2042</integer></dict>`, FailureTypePasswordTokenExpired),
+		Entry("numeric sign-in metric", `<key>metrics</key><dict><key>messageCode</key><integer>2042</integer></dict>`, FailureTypeSignInRequired),
 		Entry("string expired-token metric", `<key>metrics</key><dict><key>messageCode</key><string>2034</string></dict>`, FailureTypePasswordTokenExpired),
 		Entry("existing failure", `<key>failureType</key><string>9610</string><key>metrics</key><dict><key>messageCode</key><integer>2042</integer></dict>`, FailureTypeLicenseNotFound),
-		Entry("sign-in message", `<key>customerMessage</key><string>Sign in to the iTunes Store</string>`, FailureTypePasswordTokenExpired),
+		Entry("sign-in message", `<key>customerMessage</key><string>Sign in to the iTunes Store</string>`, FailureTypeSignInRequired),
 		Entry("unavailable dialog with Apple spaces", `<key>dialog</key><dict><key>message</key><string>Redownload Unavailable with This Apple Account</string><key>explanation</key><string>This redownload is not available for this Apple Account either because it was bought by a different user or the item was refunded or cancelled.</string></dict>`, FailureTypeLicenseNotFound),
 		Entry("unavailable with a metric code", `<key>customerMessage</key><string>Redownload Unavailable with This Apple Account</string><key>metrics</key><dict><key>messageCode</key><integer>2059</integer></dict>`, FailureTypeLicenseNotFound),
 	)

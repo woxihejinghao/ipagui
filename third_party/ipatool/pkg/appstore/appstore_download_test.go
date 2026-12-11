@@ -347,9 +347,9 @@ var _ = Describe("AppStore (Download)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the password-token-expired error", func() {
 			_, err := as.Download(DownloadInput{})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ErrPasswordTokenExpired))
 		})
 	})
 
@@ -368,9 +368,51 @@ var _ = Describe("AppStore (Download)", func() {
 				}, nil)
 		})
 
-		It("returns error", func() {
+		It("returns the sign-in-required error", func() {
 			_, err := as.Download(DownloadInput{})
-			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ErrSignInRequired))
+		})
+	})
+
+	When("device verification fails", func() {
+		BeforeEach(func() {
+			mockMachine.EXPECT().
+				MacAddress().
+				Return("", nil)
+
+			mockDownloadClient.EXPECT().
+				Send(gomock.Any()).
+				Return(http.Result[downloadResult]{
+					Data: downloadResult{
+						FailureType: FailureTypeDeviceVerificationFailed,
+					},
+				}, nil)
+		})
+
+		It("returns the device-verification error", func() {
+			_, err := as.Download(DownloadInput{})
+			Expect(err).To(MatchError(ErrDeviceVerificationFailed))
+		})
+	})
+
+	When("license already exists", func() {
+		BeforeEach(func() {
+			mockMachine.EXPECT().
+				MacAddress().
+				Return("", nil)
+
+			mockDownloadClient.EXPECT().
+				Send(gomock.Any()).
+				Return(http.Result[downloadResult]{
+					Data: downloadResult{
+						FailureType: FailureTypeLicenseAlreadyExists,
+					},
+				}, nil)
+		})
+
+		It("returns the license-already-exists error", func() {
+			_, err := as.Download(DownloadInput{})
+			Expect(err).To(MatchError(ErrLicenseAlreadyExists))
 		})
 	})
 

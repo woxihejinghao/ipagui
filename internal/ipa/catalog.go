@@ -27,7 +27,7 @@ type Services struct {
 
 	// expiredHandler / expiredMu 见 expired.go：凭据过期时自动登出并通知上层。
 	expiredMu      sync.Mutex
-	expiredHandler func()
+	expiredHandler func(LogoutReason)
 }
 
 func NewServices(deps *Deps) *Services {

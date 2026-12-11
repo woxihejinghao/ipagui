@@ -210,7 +210,7 @@ StartDownload(req)
 |---|---|---|
 | `download:progress` | `{taskId, phase, current, total, percent, bytesPerSec, etaSeconds}` | 10Hz（`total<=0` 表示分母未知） |
 | `download:state` | `{taskId, state, message}` | 状态迁移时 |
-| `auth:state` | `{loggedIn, account, code, message}` | 登录态变化时 |
+| `auth:state` | `{loggedIn, phase, expired, reason, message}` | 登录态变化时 |
 | `log:line` | `{level, message, time}` | 按需 |
 
 ### 4.3 错误分类（`errormap.go` 的产出）
@@ -221,7 +221,11 @@ StartDownload(req)
 |---|---|---|
 | `not_logged_in` | keyring 里没有账号（基线串 `failed to get account: failed to get item: The specified item could not be found in the keyring`） | 引导去登录 |
 | `auth_code_required` | `appstore.ErrAuthCodeRequired` | 显示验证码输入框 |
-| `password_token_expired` | `appstore.ErrPasswordTokenExpired` | 自动重试一次，再失败则要求重新登录 |
+| `password_token_expired` | `appstore.ErrPasswordTokenExpired`（2034 / 401） | 自动登出，提示“令牌过期，请重新登录” |
+| `sign_in_required` | `appstore.ErrSignInRequired`（2042 / 条款登录要求） | 自动登出，提示“会话已失效，请重新登录” |
+| `device_verification_failed` | `appstore.ErrDeviceVerificationFailed`（1008） | **不登出**，提示设备校验失败、可重试 |
+| `license_already_exists` | `appstore.ErrLicenseAlreadyExists`（5002 / 购买） | **不登出**，提示许可已存在 |
+| `temporarily_unavailable` | `appstore.ErrTemporarilyUnavailable`（403 / 2059 / 429 / 5xx） | **不登出**，按 retryable 重试 |
 | `license_required` | `appstore.ErrLicenseRequired` | 询问是否获取免费 license 后重下 |
 | `account_disabled` | CustomerMessage 含 `Your account is disabled.` | 明确告知（见调研报告 #627：Apple 侧风控，非本工具可修） |
 | `keychain_passphrase_required` | 文件后端且未提供口令 | 弹出设置口令 |
@@ -1016,3 +1020,30 @@ Notes_1.0_何静豪.ipa                        ← 账号没有 email 时用姓�
 **验证**：`npx tsc --noEmit`、`npm run build` 通过；无头预览（`scripts/preview-ui.mjs`）**25/25 全绿**（含上一轮修好的用例 17）；`scripts/build-windows.ps1` 五步全过，真机 Wails 窗口启动后「队列」页只剩排队中/下载中的行。
 
 **诚实边界**：已完成任务不再出现在队列页，因此「清理半成品」这个只对已完成任务可见的入口没有了——`.tmp` 残留现在只能靠「移除」时的提示框顺手清掉，或者自己去下载目录删。若要保留这个能力，得在「已下载」页补一个入口，这次没做。
+### 8.31 2026-12-10：拆分“凭据过期”判定，403 / 1008 / 5002 不再误登出
+
+**起因**：用户反馈偶尔提示「登录凭据已过期」并被自动登出。排查确认应用**没有**本地定时过期逻辑，唯一触发点是上游返回 `appstore.ErrPasswordTokenExpired` 后 `internal/ipa/expired.go` 自动登出；而 fork 把这个错误当成“认证失败大杂烩”：已购接口的 HTTP/DAAP 403、下载的 `2042`（需重新登录）/`1008`（设备校验失败）/`5002`（许可已存在）都被归成令牌过期。一次临时 403 或设备校验失败就会清掉界面登录态。
+
+**改法**：
+
+- fork 第 6 处本地补丁（详见 `third_party/ipatool/FORK.md`「修复内容 6」）：
+  - 新增哨兵 `ErrSignInRequired`（2042 / 条款登录要求）与 `ErrDeviceVerificationFailed`（1008）；
+  - 已购 HTTP/DAAP 401 仍是过期，403 改为 `ErrTemporarilyUnavailable`；
+  - 下载 2034/2042/1008/5002 分别映射到 expired / sign-in / device-verification / license-already-exists；
+  - `normalizeDownloadFailure` 不再把 2042/1008 改写成 2034，sign-in 文本改为 2042；
+  - `sendDelistedDownload` 的 ent 回退可接受 2042/1008。
+- `internal/ipa/errormap.go`：新增 `sign_in_required` / `device_verification_failed`；裸 HTTP 403 文本兜底为 `temporarily_unavailable`；sign-in 文本优先于 403。
+- `internal/ipa/session.go` / `expired.go`：`LogoutReason` 增加 `LogoutSessionExpired`；2034 与 2042 都自动登出但原因/文案不同，`SetSessionExpiredHandler` 回调带 reason；403 / 1008 / 5002 不再触发登出。
+- `internal/services/auth.go` / `runtime.go`：`auth:state{phase:"expired"}` 的 message 按 reason 分流（“令牌已过期” / “会话已失效”），并带 `reason` 字段。
+- 前端：`AccountSection.tsx` 的过期提示改用后端 `auth.message`，不再硬编码“令牌已过期”。
+- 下载内部 3 次重试只保留 2034；1008/5002 立即失败，403 由外层 `temporarily_unavailable` 重试。
+- 护栏：`ipa_test.go::TestForkRetainsAuthErrorSplit` 按符号钉住 fork 拆分；`selftest.go` 登记两个新哨兵；`expired_test.go` 覆盖 2034/2042 登出与 403/1008/5002 不登出。
+
+**验证**：`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test ./internal/... ./cmd/...` 全绿；fork 复制到临时目录 `go generate ./pkg/...` 后 `go test ./pkg/appstore/` 通过；`npx tsc --noEmit`、`npm run build` 通过。
+
+**诚实边界**：
+
+- 403 从“登出”变为“暂时不可用”后，真正的权限型 403 也只会显示可重试错误；401 仍会登出，可覆盖鉴权失败。
+- 2042 仍自动登出；若其偶发源于 storefront/pod 不匹配，用户仍需重新登录，本次通过独立文案降低误导。
+- 自动登出仍只清内存、不删钥匙串（`expireSession` 不调用 `Revoke`），重新登录不需要重新准备签名资产。
+- 下载的 5002 现在直接失败并提示“许可已存在”，不会自动重新获取许可。
