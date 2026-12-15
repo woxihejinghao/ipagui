@@ -1,8 +1,8 @@
 # 架构设计：IPA-GUI
 
 > 状态：**Phase 1 施工图**（可开工）
-> 上游基线：[majd/ipatool](https://github.com/majd/ipatool) **main `3b02b4c`**（MIT，2026-11-17；最新 tag 仍为 v2.8.1）
-> 构建链接：`third_party/ipatool`（main `3b02b4c` + 五处本地补丁），说明见 `third_party/ipatool/FORK.md`
+> 上游基线：[majd/ipatool](https://github.com/majd/ipatool) **main `c06da88`**（MIT，2026-12-14；最新 tag 仍为 v2.8.1）
+> 构建链接：`third_party/ipatool`（main `c06da88` + 五处本地补丁），说明见 `third_party/ipatool/FORK.md`
 > 需求来源：[ipatool-gui-prd.md](./ipatool-gui-prd.md) · 调研依据：内部调研报告（未随仓库发布）
 > 目标平台：**macOS + Windows**（源码开源于 GitHub，不提供预编译包）
 
@@ -1026,7 +1026,7 @@ Notes_1.0_何静豪.ipa                        ← 账号没有 email 时用姓�
 
 **改法**：
 
-- fork 第 6 处本地补丁（详见 `third_party/ipatool/FORK.md`「修复内容 6」）：
+- fork 第 5 处本地补丁（详见 `third_party/ipatool/FORK.md`「修复内容 5」；2026-12-15 同步后编号从 6 顺延为 5）：
   - 新增哨兵 `ErrSignInRequired`（2042 / 条款登录要求）与 `ErrDeviceVerificationFailed`（1008）；
   - 已购 HTTP/DAAP 401 仍是过期，403 改为 `ErrTemporarilyUnavailable`；
   - 下载 2034/2042/1008/5002 分别映射到 expired / sign-in / device-verification / license-already-exists；
@@ -1047,3 +1047,43 @@ Notes_1.0_何静豪.ipa                        ← 账号没有 email 时用姓�
 - 2042 仍自动登出；若其偶发源于 storefront/pod 不匹配，用户仍需重新登录，本次通过独立文案降低误导。
 - 自动登出仍只清内存、不删钥匙串（`expireSession` 不调用 `Revoke`），重新登录不需要重新准备签名资产。
 - 下载的 5002 现在直接失败并提示“许可已存在”，不会自动重新获取许可。
+
+### 8.32 2026-12-15：下载提示「没能向 App Store 查到店面信息」——店面发现加静态兜底与 bag 重试
+
+**起因**：用户下载时提示「下载没开始：这次没能向 App Store 查到店面信息：搜索/下载前要先确认账号所在区域，这一步没成功……」。该文案来自 `errormap.go` 的 `markerStorefrontUnavailable`（`available storefronts request failed`），是 `DownloadService.Start` 同步调用 `Lookup` 时 `countryCodeFromStoreFront` 店面发现失败。排查发现：实测 bag 广告的 `https://itunes.apple.com/WebObjects/MZStore.woa/wa/availableStoreFronts` 现在返回 **HTTP 404**（空响应体）；上游 main 的店面发现只信 bag 元数据、拿不到才拉这份列表，而 bag 在缺少元数据（旧格式或被代理/缓存丢掉 `X-Apple-Store-Front` 返回默认美国店面）时就会落入这条已死的兜底链路，且 404 属于确定性错误不会重试。另外 bag 请求本身也未接入重试（只有列表请求有）。
+
+**改法**（fork 第 4 处补丁，详见 `third_party/ipatool/FORK.md`「修复内容 4」；同步后编号从 5 顺延为 4）：
+
+- `storefront.go`：新增 `fetchStorefrontBag` 给 scoped bag 请求补上 3 次快速重试（传输错误 / 429 / 5xx；`retryableStorefrontDiscoveryError` 判据）；bag 校验失败后仍先走苹果广告的列表（保持上游语义），列表不可用 / 失败时再查内置静态表 `staticStorefrontMapping`，命中则写入内存缓存并返回，表里没有的新店面照旧报原错误。
+- 新增 `storefront_static.go`：恢复 ipatool v2.7.0 的 134 项「国家码 ↔ 店面 ID」表作为最后兜底（如 CN=143465、US=143441、AM=143524）。
+- 测试（`storefront_discovery_test.go`）：新增列表 404 时静态表兜底（并验证缓存）、bag 返回默认美国店面时仍认出已知店面、手机号国家码走静态表、bag 传输失败同调用内重试与跨调用重试；原有「拒绝不可信列表端点 / 拒绝不可用列表响应」用例改用表外的未知店面，保留原错误路径覆盖。
+- 护栏：`internal/ipa/ipa_test.go::TestForkRetainsStorefrontRetry` 的符号断言补充 `fetchStorefrontBag` / `cacheStorefrontMapping` / `staticStorefrontMapping`。
+
+**验证**：`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test ./internal/... ./cmd/...` 全绿；fork 复制到临时目录生成 mock 后 `go test ./pkg/appstore/...` 全绿；用真实网络验证 bag 对 `143465-2,34` 返回 CN 元数据、`availableStoreFronts` 返回 404，并复现/验证了二者均失败时静态表解析为 CN。
+
+**诚实边界**：
+
+- 静态表是 v2.7.0 的快照，只能覆盖当时已有的 134 个店面；如果苹果新增店面且 bag 同时缺元数据，仍会报同一错误。
+- 本次仍不知道用户那一次 bag 元数据为何不可用（本地复现时 15 次冷启动 bag 均正常返回 CN），可能是一次代理/网络抖动或苹果侧返回了不同格式的 bag；修复只保证「bag 不可用时已知店面不再因此失败」，没有改 `errormap` 的提示文案。
+- 未重新打包 GUI 二进制做真机点击下载验证。
+
+### 8.33 2026-12-15：同步上游 ipatool `main` 到 `c06da88`
+
+**起因**：定期检查上游 `majd/ipatool` 是否有更新，发现 `3b02b4c` 之后 `main` 又落了 13 个 commit（68 文件，+4827/−589，2026-12-12 ~ 12-14；最新 tag 仍是 `v2.8.1`），内容包括 Unicorn / Store 模拟器 / SAP / 版本查询 / 下载管线性能优化，以及 2FA 无效验证码处理、FCS key 瞬时错误重试、认证资产请求上限、条款 401 刷新会话等修复。
+
+**改法**：
+
+- `third_party/ipatool`：先按 `git archive c06da88 go.mod go.sum LICENSE pkg internal` 导出上游新基线（保留 `FORK.md`），再把上一版本地补丁以 3-way / 手工重放：
+  - 上游 `8490169` 已给 FCS key 请求补上 `restoreImageUserAgent`，本地原「FCS key UA」补丁被吸收，删除本地补丁 2；本地补丁重编号为 **5 处**（1 FairPlay、2 内置 Apple Root CA、3 认证追踪、4 店面发现重试与静态兜底、5 认证失败语义拆分）。
+  - 冲突只有两处：`internal/sap/assets/aea.go` 采用上游实现；`pkg/appstore/appstore_terms.go` 保留上游 401 刷新逻辑，只把 `TermsCheckLoginRequired` 分支维持为 `ErrSignInRequired`（并补回 `termsResult{}` 返回值）。
+  - 其余补丁（FairPlay 回退、Apple Root CA、登录追踪、店面发现重试+静态表、认证错误拆分及其测试 fixture）自动合并成功并按新上下文复核。
+- 主仓库 `go.mod` / `go.sum`：`go mod tidy` 同步上游依赖变化——`klauspost/compress` 1.18.7 → 1.20.2（fork 的 `go.mod` 还新增直接依赖 `byteness/go-libsecret`、`godbus/dbus/v5`）。
+- `internal/ipa/selftest.go`：注释与 `upstream_version` detail 更新为 `c06da88` 基线 + 五处本地补丁（`LocalForkVersion` 常量保持 `v2.8.1+sinf-fix` 不变，避免破坏已有版本判据和文档记录）。
+- 文档：`FORK.md` 增加 13 个 commit 记录与冲突处理说明并重编号补丁；`NOTICE`、`README.md`、`README.zh-CN.md`、本文件头部基线更新为 `c06da88` / 五处补丁。
+
+**验证**：`go mod tidy` 后主仓库仅 `go.mod` 一行（compress）与 `go.sum` 两行变化；`go build ./...`、`go vet ./internal/... ./cmd/...`、`go test ./internal/... ./cmd/...` 全绿；`go run ./cmd/selfcheck` 全 ✓（显示 `c06da88 基线 + 五处本地补丁`）；fork 复制到临时目录 `go generate ./pkg/...` 后 `go test ./pkg/...` 全绿，`go test ./internal/sap/assets/... ./internal/storeauth/... ./internal/store/` 全绿。
+
+**诚实边界**：
+
+- 上游 13 个提交里包含大量模拟器/Unicorn 性能改动与 Linux 平台修复，本次只做编译与单元测试验证，没有用真实 Apple ID 重新登录/下载做端到端验证；Windows/Linux 行为未实测。
+- 上游仍无新 tag，`go.mod` 里 `github.com/majd/ipatool/v2` 版本号仍是 `v2.8.1`，fork 实际内容由本地 `replace` 指向；升级时要继续跟 `FORK.md` 重放五处补丁。

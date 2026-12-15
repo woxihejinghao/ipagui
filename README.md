@@ -120,8 +120,8 @@ Known risks, stated plainly:
 ## Relation to upstream ipatool
 
 `third_party/ipatool/` is a modified copy of
-[majd/ipatool](https://github.com/majd/ipatool) — upstream `main` at `3b02b4c`
-(six commits past `v2.8.1`, which has no newer tag yet; `go.mod` still pins
+[majd/ipatool](https://github.com/majd/ipatool) — upstream `main` at `c06da88`
+(19 commits past `v2.8.1`, which has no newer tag yet; `go.mod` still pins
 `v2.8.1` because that is what the `replace` target reports) — wired in via a Go
 `replace` directive:
 
@@ -134,12 +134,13 @@ Local patches are documented in
 
 1. a FairPlay fallback so a download never produces an IPA whose binary is
    encrypted but carries no valid `sinf`;
-2. an Apple FCS key `User-Agent` header (defensive; the restore-image
-   `User-Agent` itself ships upstream since v2.8.1);
-3. an embedded Apple Root CA fallback for Anisette machine provisioning
+2. an embedded Apple Root CA fallback for Anisette machine provisioning
    (`www.apple.com/appleca/...` now returns HTTP 403);
-4. opt-in authentication response tracing via `IPATOOL_AUTH_TRACE`;
-5. storefront discovery retry (3 attempts on 5xx/429/transport errors).
+3. opt-in authentication response tracing via `IPATOOL_AUTH_TRACE`;
+4. storefront discovery retry (3 attempts on 5xx/429/transport errors) plus a
+   built-in storefront country table fallback when Apple's list endpoint is gone;
+5. authentication failure split (403 / 1008 / 5002 / 2042 are no longer all
+   treated as expired credentials).
 
 The directory contains ~6.7 MB of upstream-generated asset data
 (`internal/store/profile/data_generated.go`). It comes from upstream's pinned

@@ -14,8 +14,8 @@ This directory contains a modified copy of ipatool, not an unmodified
 copy of the upstream module.
 
   Repository:  https://github.com/majd/ipatool
-  Upstream:    main 3b02b4c55576562f2a55284cda9db9a4411d3067 (2026-11-17,
-               six commits after v2.8.1; no newer tag has been published)
+  Upstream:    main c06da8805a2093484781bdcf39d9995a6362b530 (2026-12-14,
+               19 commits after v2.8.1; no newer tag has been published)
   License:     MIT
   Copyright:   Copyright (c) 2021 Majd Alfhaily
 
@@ -26,16 +26,15 @@ Local modifications to this fork are released under the same MIT terms and
 are documented in third_party/ipatool/FORK.md:
 
   1. FairPlay fallback in pkg/appstore/appstore_download_product.go
-  2. Apple FCS key User-Agent fix in internal/sap/assets/aea.go
-     (the restore-image User-Agent in http_range.go is upstream since v2.8.1)
-  3. Embedded Apple Root CA fallback in internal/storeauth/apple_root_embedded.go
+  2. Embedded Apple Root CA fallback in internal/storeauth/apple_root_embedded.go
      and internal/storeauth/http_client.go
-  4. Opt-in authentication response tracing in
+  3. Opt-in authentication response tracing in
      pkg/appstore/appstore_login_trace.go and appstore_login.go
      (off unless IPATOOL_AUTH_TRACE is set)
-  5. Storefront discovery retry (3 attempts on 5xx/429/transport errors) in
-     pkg/appstore/storefront.go
-  6. Authentication failure split in pkg/appstore/*.go (401/403, 2034/2042/1008/5002
+  4. Storefront discovery retry (3 attempts on 5xx/429/transport errors) and a
+     built-in v2.7.0 storefront country table fallback in
+     pkg/appstore/storefront.go and pkg/appstore/storefront_static.go
+  5. Authentication failure split in pkg/appstore/*.go (401/403, 2034/2042/1008/5002
      are mapped to distinct errors instead of all being password-token expiry)
 
 Generated asset data

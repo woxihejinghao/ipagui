@@ -1,14 +1,15 @@
-# ipatool fork（上游 main `3b02b4c` + sinf 修复）
+# ipatool fork（上游 main `c06da88` + sinf/店面修复）
 
 本目录是 GUI 构建时实际链接的 ipatool 源码，不是上游 `github.com/majd/ipatool/v2` 的原样副本。
 
 ## 来源
 
 - 仓库：<https://github.com/majd/ipatool>
-- 基线：上游 `main` 的 `3b02b4c55576562f2a55284cda9db9a4411d3067`（2026-11-17）
+- 基线：上游 `main` 的 `c06da8805a2093484781bdcf39d9995a6362b530`（2026-12-14）
   —— 上游**尚未**为这些提交打 tag，最新 tag 仍是 `v2.8.1`
-- 上一版基线：`v2.8.1`（`3e84853`，2026-11-12）；更早是 `v2.8.0`（`72c47d5`，2026-11-08）
-- 本地改动共六处（见下）
+- 上一版基线：`main` 的 `3b02b4c`（2026-11-17）；更早是 `v2.8.1`（`3e84853`，2026-11-12）
+  与 `v2.8.0`（`72c47d5`，2026-11-08）
+- 本地改动共五处（见下）
 
 v2.8.0 是一次认证链路的整体升级：新增本地 Anisette / machine provisioning
 （`internal/storeauth`）、把登录与商店请求改由模拟的 Apple Store 框架执行
@@ -44,9 +45,44 @@ v2.8.1 之后上游 `main` 又落了 6 个 commit（31 文件，+2293/−349，`
 
 这 6 个 commit 对 fork 的影响：店面发现从「全局 `availableStorefronts` 列表 +
 参数化 URL」变成「先读 bag 里的 storefront 元数据，拿不到再查 bag 广告的列表 URL」。
-本地第 5 处补丁（发现重试）因此换了落点，见「修复内容 5」。
+本地补丁（发现重试）因此换了落点，见「修复内容 4」。
+
+`3b02b4c` 之后上游 `main` 又落了 13 个 commit（68 文件，+4827/−589，2026-12-12 ~ 12-14；
+没有新 tag）：
+
+| commit | 日期 | 内容 |
+| --- | --- | --- |
+| `9b19aeb` | 12-12 | Unicorn 热路径绕过 purego 反射与 sync.Map |
+| `8c6fd9a` | 12-12 | Store 模拟器启动、hook 与 runtime 池化 |
+| `a3b94d3` | 12-12 | SAP/ADI VM 并行启动、复用 Store AMD 会话 |
+| `262cb75` | 12-12 | 版本历史与 iOS/macOS 版本元数据提取优化 |
+| `5a3252e` | 12-12 | 已购列表并行化、iOS/macOS 下载管线优化 |
+| `c44a153` | 12-12 | `klauspost/compress` 1.18.7 → 1.20.2（`go-libsecret` / `dbus` 转直接依赖） |
+| `331c62f` | 12-13 | 命令重试间复用凭据 |
+| `b8a7eb2` | 12-13 | Linux secret service 按 label 查找集合 |
+| `3e89eb2` | 12-13 | 登录时处理无效 2FA 验证码 |
+| `8490169` | 12-13 | 下载 Apple FCS key 对瞬时错误重试——并补上 `restoreImageUserAgent`（吸收本地原补丁 2） |
+| `3954d22` | 12-13 | 为认证资产下载请求加上限 |
+| `9b5b780` | 12-14 | 接受条款时 HTTP 401 刷新 App Store 会话 |
+| `c06da88` | 12-14 | 恢复 Linux amd64 基线 x86-64 兼容性 |
+
+这 13 个 commit 对 fork 的影响：
+
+- 上游在 `8490169` 里给 FCS key 请求补上了 `restoreImageUserAgent`，本地原来的
+  「FCS key UA」补丁已经完全被吸收，**不再是本地改动**；其余五处补丁全部重放成功。
+- 上游把 `appstore_terms.go` 的 `sendTermsRequest` 改成 401 直接返回
+  `ErrPasswordTokenExpired`，本地第 5 处补丁只改 `TermsCheckLoginRequired` 分支为
+  `ErrSignInRequired`，两者语义已合并。
+- 上游 `appstore_download_product.go` / `appstore_login.go` / 认证相关测试都有改动，
+  对应补丁按新上下文重放；`storefront.go` 未被上游修改，第 4 处补丁（含静态表）原样保留。
+- `go.mod` 升级 `klauspost/compress` 到 v1.20.2，并新增直接依赖
+  `github.com/byteness/go-libsecret`、`github.com/godbus/dbus/v5`；主仓库
+  `go.mod` / `go.sum` 已 `go mod tidy` 同步。
 
 ## 修复内容
+
+> 历史补丁 2（`internal/sap/assets/aea.go` 的 FCS key UA）已随上游 `c06da88`
+> （`8490169`）上游化，不再作为本地补丁维护；旧编号 1/3/4/5/6 顺延为 1~5。
 
 ### 1. FairPlay 回退（`pkg/appstore/appstore_download_product.go`）
 
@@ -72,24 +108,7 @@ iOS 平台仍然依赖这处回退，所以补丁必须保留。两处插入点�
 `pkg/appstore/fork_helpers_test.go`），表达「真实成功响应是带 sinf 的」。同步上游时要
 一并重放这三处 fixture。
 
-### 2. 苹果 CDN User-Agent 修复（`internal/sap/assets/aea.go`）
-
-v2.8.0 首次登录会从 `updates.cdn-apple.com` 下载 macOS 27 恢复镜像，但资产下载器用的是
-裸 `&http.Client{}`，Go 默认 UA `Go-http-client/1.1` 会被苹果 CDN **直接 403**：
-
-```text
-prepare Apple authentication: load anisette assets: read pinned kernel collection:
-read remote image range: server returned 403 Forbidden
-```
-
-**上游已在 v2.8.1（PR #653 / `f137223`）修复**，实现为
-`restoreImageUserAgent = "Mozilla/5.0"` + `http_range_test.go` 回归测试，
-本 fork 现在**直接使用上游实现**，不再手改 `http_range.go`。
-
-剩下唯一的本地改动在 `aea.go`：FCS key 请求也带上同一个 UA。实测
-`wkms-public.apple.com` 对 Go UA 也返回 200，属于本地防御性改动，**不打算上游化**。
-
-### 3. 内置 Apple Root CA 回退（`internal/storeauth/apple_root_embedded.go`、`http_client.go`）
+### 2. 内置 Apple Root CA 回退（`internal/storeauth/apple_root_embedded.go`、`http_client.go`）
 
 Anisette 的 machine provisioning 打的是 `https://gsa.apple.com/grandslam/MidService/…`，
 该服务端证书链的根是老的「Apple Root CA」（2006-04-25 签发、SHA-1 自签名，2035-02-09 到期），
@@ -115,7 +134,7 @@ prepare Apple authentication: install Apple provisioning root: download Apple ro
 **不打算上游化**：上游更可能的做法是换掉这个历史根，而不是内置一份证书。
 `notBefore` 之前的场景不会触发这条路径，所以本补丁只影响「装不上根就登录不了」的环境。
 
-### 4. 认证响应追踪（`pkg/appstore/appstore_login_trace.go`、`appstore_login.go`）
+### 3. 认证响应追踪（`pkg/appstore/appstore_login_trace.go`、`appstore_login.go`）
 
 登录失败时上游只抛一句英文，HTTP 状态、苹果返回的 `customerMessage`、
 这一轮究竟带着哪套机器头（`X-Apple-I-MD` / `-M` / `-RINFO`）全被丢掉，
@@ -128,7 +147,7 @@ prepare Apple authentication: install Apple provisioning root: download Apple ro
 刻意不记录任何凭据：密码、验证码、`passwordToken`、cookie、机器头的值都不写，
 只写「有没有」和长度。**不打算上游化**（上游有自己的日志设施）。
 
-### 5. 店面发现重试（`pkg/appstore/storefront.go`、`storefront_discovery_test.go`）
+### 4. 店面发现重试与静态兜底（`pkg/appstore/storefront.go`、`storefront_static.go`、`storefront_discovery_test.go`）
 
 店面发现是搜索 / 登录 / 下载的共同前置，而它只是个只读的公共查询。苹果侧抖一下
 （5xx / 429 / 连接被重置）就让「搜索」直接报错，看起来像功能坏了。本地给它 3 次
@@ -140,13 +159,23 @@ prepare Apple authentication: install Apple provisioning root: download Apple ro
 - 仍然不缓存失败——用完次数还是错就把错误往上抛，`storefrontListLoaded` 保持 false，
   下一次调用重新去问苹果；
 - 错误文本带上状态码（`available storefronts request failed (HTTP 403)`），否则界面
-  只能看到「失败了」而分不清 403 还是 503。
+  只能看到「失败了」而分不清 403 还是 503；
+- 上游 main 起店面发现先打带作用域的 bag 请求，本 fork 把这第一个请求也抽到
+  `fetchStorefrontBag`，同样 3 次重试（`retryableStorefrontDiscoveryError` 只对
+  传输错误 / 429 / 5xx 重试）；
+- **静态兜底**：2026-12-15 实测 bag 广告的 `availableStoreFronts` 列表接口已返回
+  HTTP 404（空响应体），bag 没有可用店面元数据（旧格式，或代理/缓存丢掉
+  `X-Apple-Store-Front` 后返回默认美国店面）时，上游「拉列表」的兜底整条失效，
+  下载直接报「这次没能向 App Store 查到店面信息」。本地恢复 v2.7.0 的
+  国家码 ↔ 店面 ID 表（`storefront_static.go`，134 项）作为最后一层兜底：
+  bag / 列表成功时仍以苹果返回为准；只有两者都拿不到可用映射才查静态表，命中后
+  写进内存缓存，表里没有的新店面照旧报 `storefrontMappingError`，不猜。
 
 落点随上游 main 变了：v2.8.1 时期是硬编码 `availableStorefrontsURL` 的静态参数，
 main 起改成 bag 广告的 URL，参数化变成 `discoverAvailableStorefronts(endpoint string)`。
-**不打算上游化**（重试策略属于客户端偏好）。
+**不打算上游化**（重试策略与静态表属于客户端保底偏好；上游更愿意保持单一动态来源）。
 
-### 6. 认证失败语义拆分（`pkg/appstore/*.go`）
+### 5. 认证失败语义拆分（`pkg/appstore/*.go`）
 
 上游把多种语义不同的失败都塞进 `ErrPasswordTokenExpired`，GUI 一旦看到它就自动登出，导致临时 403 / 设备校验失败也把用户踢下线。本地补丁新增两个导出哨兵并按真实语义分流：
 
@@ -189,16 +218,16 @@ replace github.com/majd/ipatool/v2 => ./third_party/ipatool
 # 基线是上游 main，不是 tag（上游还没为这些提交打 tag）
 git clone https://github.com/majd/ipatool.git
 cd ipatool
-git checkout 3b02b4c
+git checkout c06da88
 
 # 只导出 GUI 需要的模块文件（保留本目录的 FORK.md）
-git archive 3b02b4c go.mod go.sum LICENSE pkg internal \
+git archive c06da88 go.mod go.sum LICENSE pkg internal \
   | tar -x -C /path/to/IPA-GUI/third_party/ipatool
 ```
 
-同步后必须重放上面的补丁（**六处**，见「修复内容」；其中第 1 处还包括
+同步后必须重放上面的补丁（**五处**，见「修复内容」；其中第 1 处还包括
 `appstore_kbsync_test.go` 三处成功 fixture 的 `Sinfs` 与新增的
-`pkg/appstore/fork_helpers_test.go`；第 6 处还要重放上面列出的 8 个测试文件），然后：
+`pkg/appstore/fork_helpers_test.go`；第 5 处还要重放上面列出的 8 个测试文件），然后：
 
 ```bash
 cd /path/to/IPA-GUI
@@ -219,7 +248,7 @@ go test ./pkg/appstore/
 ```
 
 验证补丁是否真的还在：`internal/ipa/ipa_test.go` 的 `TestForkRetainsSinfFallback`
-按符号断言主链路判定还在；`TestForkRetainsStorefrontRetry` 同类型地盯第 5 处补丁。
+按符号断言主链路判定还在；`TestForkRetainsStorefrontRetry` 同类型地盯第 4 处补丁。
 
 ## v2.8.1 对 GUI 的影响
 
@@ -254,7 +283,7 @@ go test ./pkg/appstore/
 ## 许可与分发
 
 本目录是 MIT 许可下的 ipatool 派生物：上游版权归 Majd Alfhaily，许可全文随上游源码保留在
-同目录的 `LICENSE`（不得删除）。本仓库对它的改动（上述 FairPlay 回退、FCS key UA、
-内置 Apple Root CA、认证响应追踪、店面发现重试、认证失败语义拆分）同样以 MIT 授权，随本仓库整体分发。根目录 `NOTICE`
+同目录的 `LICENSE`（不得删除）。本仓库对它的改动（上述 FairPlay 回退、内置 Apple Root CA、认证响应追踪、
+店面发现重试与静态兜底、认证失败语义拆分）同样以 MIT 授权，随本仓库整体分发。根目录 `NOTICE`
 记录了完整的归属关系、补丁清单，以及 `internal/store/profile/data_generated.go`
 属于上游生成数据这一事实。
