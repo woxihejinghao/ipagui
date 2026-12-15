@@ -175,6 +175,9 @@ func TestForkRetainsStorefrontRetry(t *testing.T) {
 		"storefrontRetrySleep",
 		"fetchAvailableStorefronts",
 		"StatusTooManyRequests",
+		"fetchStorefrontBag",
+		"cacheStorefrontMapping",
+		"staticStorefrontMapping",
 	} {
 		if !strings.Contains(content, symbol) {
 			t.Errorf("%s 里缺少 %s（店面发现重试补丁丢了，重新按 FORK.md 重放）", path, symbol)

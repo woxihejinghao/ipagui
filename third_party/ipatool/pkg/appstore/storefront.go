@@ -101,13 +101,9 @@ func (t *appstore) discoverStorefront(storeFront, country string) (storefrontMap
 		request.URL += "&cc=" + url.QueryEscape(country)
 	}
 
-	response, err := t.storefrontBagClient.Send(request)
+	response, err := t.fetchStorefrontBag(request)
 	if err != nil {
-		return storefrontMapping{}, fmt.Errorf("storefront bag request failed: %w", err)
-	}
-
-	if response.StatusCode != gohttp.StatusOK {
-		return storefrontMapping{}, NewErrorWithMetadata(errors.New("storefront bag request failed"), response)
+		return storefrontMapping{}, err
 	}
 
 	bag := response.Data
@@ -116,13 +112,7 @@ func (t *appstore) discoverStorefront(storeFront, country string) (storefrontMap
 
 	if validStorefrontIdentifier(id) && validStorefrontCountry(code) &&
 		(identifier == "" || id == identifier) && (country == "" || code == country) {
-		if t.storefrontCountryCodes == nil {
-			t.storefrontCountryCodes = make(map[string]string)
-		}
-
-		t.storefrontCountryCodes[id] = code
-
-		return storefrontMapping{id: id, country: code}, nil
+		return t.cacheStorefrontMapping(storefrontMapping{id: id, country: code}), nil
 	}
 
 	// Older bag formats can omit the identity metadata. Their advertised list
@@ -132,12 +122,21 @@ func (t *appstore) discoverStorefront(storeFront, country string) (storefrontMap
 		endpoint = bag.AvailableStorefrontsURL
 	}
 
-	if err := t.discoverAvailableStorefronts(endpoint); err != nil {
-		return storefrontMapping{}, err
+	listErr := t.discoverAvailableStorefronts(endpoint)
+	if listErr == nil {
+		if mapping := findStorefrontMapping(t.storefrontCountryCodes, identifier, country); mapping.id != "" {
+			return mapping, nil
+		}
 	}
 
-	if mapping := findStorefrontMapping(t.storefrontCountryCodes, identifier, country); mapping.id != "" {
-		return mapping, nil
+	// 苹果的 available-storefronts 接口已返回 404（2026-12 实测），bag 缺少
+	// 可用元数据时上层的动态兜底整条失效；退回内置静态表，至少保住已知店面。
+	if mapping, ok := staticStorefrontMapping(identifier, country); ok {
+		return t.cacheStorefrontMapping(mapping), nil
+	}
+
+	if listErr != nil {
+		return storefrontMapping{}, listErr
 	}
 
 	if identifier != "" {
@@ -145,6 +144,71 @@ func (t *appstore) discoverStorefront(storeFront, country string) (storefrontMap
 	}
 
 	return storefrontMapping{}, fmt.Errorf("store front mapping for country code (%s) was not found", country)
+}
+
+// fetchStorefrontBag 给 bag 请求也加上与店面表发现相同的 3 次快速重试：
+// 店面发现是搜索/下载的前置，bag 是链路里的第一个网络请求，苹果侧抖一下
+// （连接重置 / 429 / 5xx）不该直接变成用户看到的失败。
+func (t *appstore) fetchStorefrontBag(request http.Request) (http.Result[storefrontBagResult], error) {
+	var lastErr error
+
+	for attempt := 1; attempt <= storefrontDiscoveryAttempts; attempt++ {
+		if attempt > 1 {
+			storefrontRetrySleep(time.Duration(attempt-1) * storefrontRetryDelay)
+		}
+
+		response, err := t.storefrontBagClient.Send(request)
+		if err != nil {
+			lastErr = fmt.Errorf("storefront bag request failed: %w", err)
+			if retryableStorefrontDiscoveryError(err) {
+				continue
+			}
+
+			return http.Result[storefrontBagResult]{}, lastErr
+		}
+
+		if response.StatusCode != gohttp.StatusOK {
+			lastErr = NewErrorWithMetadata(errors.New("storefront bag request failed"), response)
+			if response.StatusCode == gohttp.StatusTooManyRequests || response.StatusCode >= gohttp.StatusInternalServerError {
+				continue
+			}
+
+			return http.Result[storefrontBagResult]{}, lastErr
+		}
+
+		return response, nil
+	}
+
+	return http.Result[storefrontBagResult]{}, lastErr
+}
+
+// retryableStorefrontDiscoveryError 判断发送层错误是否值得再试：
+// 传输错误、5xx、429 重试；解码 / 本地存储错误重试结果不会变。
+func retryableStorefrontDiscoveryError(err error) bool {
+	var transportErr *http.TransportError
+	if errors.As(err, &transportErr) {
+		return true
+	}
+
+	var unexpected *http.UnexpectedResponseError
+	if errors.As(err, &unexpected) {
+		return unexpected.StatusCode == gohttp.StatusTooManyRequests ||
+			unexpected.StatusCode >= gohttp.StatusInternalServerError
+	}
+
+	// 非认证客户端对 429 直接返回文本错误（见 pkg/http/client.go）。
+	return strings.Contains(err.Error(), "rate limited by Apple (HTTP 429)")
+}
+
+// cacheStorefrontMapping 记录一份已验证的映射并返回它（调用方需持有 storefrontsMu）。
+func (t *appstore) cacheStorefrontMapping(mapping storefrontMapping) storefrontMapping {
+	if t.storefrontCountryCodes == nil {
+		t.storefrontCountryCodes = make(map[string]string)
+	}
+
+	t.storefrontCountryCodes[mapping.id] = mapping.country
+
+	return mapping
 }
 
 // Called with storefrontsMu held. Partial mappings from scoped bags do not mean

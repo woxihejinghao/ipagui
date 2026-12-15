@@ -108,17 +108,59 @@ var _ = Describe("Dynamic storefront discovery", func() {
 	It("does not poison discovery after a transient list 404", func() {
 		gomock.InOrder(bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag(nil, ""), nil), bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag("143471", "VN"), nil))
 		lists.EXPECT().Send(gomock.Any()).Return(http.Result[[]byte]{StatusCode: 404}, nil).Times(1)
-		_, err := store.countryCodeFromStoreFront("143471")
+		// 用一个内置表里没有的店面：已有店面会走静态兜底，见下一条用例。
+		_, err := store.countryCodeFromStoreFront("987654")
 		Expect(err).To(MatchError(ContainSubstring("available storefronts request failed")))
 		Expect(store.storefrontListLoaded).To(BeFalse())
 		Expect(store.countryCodeFromStoreFront("143471")).To(Equal("VN"))
 	})
 
-	It("retries bag discovery on a later call after a transport failure", func() {
-		failure := errors.New("connection reset")
-		gomock.InOrder(bags.EXPECT().Send(gomock.Any()).Return(http.Result[storefrontBagResult]{}, failure), bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag("143471", "VN"), nil))
+	It("falls back to the built-in storefront table when Apple's list is gone", func() {
+		gomock.InOrder(
+			bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag(nil, ""), nil),
+			lists.EXPECT().Send(gomock.Any()).Return(http.Result[[]byte]{StatusCode: 404}, nil),
+		)
+		Expect(store.countryCodeFromStoreFront("143465-2,34")).To(Equal("CN"))
+		Expect(store.storefrontListLoaded).To(BeFalse())
+		Expect(store.storefrontCountryCodes).To(HaveKeyWithValue("143465", "CN"))
+		// 命中后写进缓存：同一个店面再解析不再发请求。
+		Expect(store.countryCodeFromStoreFront("143465-19,29")).To(Equal("CN"))
+	})
+
+	It("does not let a default bag shadow a known storefront", func() {
+		// 代理/缓存丢掉 X-Apple-Store-Front 时 bag 会回 US 默认店面；
+		// 校验拒绝它之后仍应靠内置表认出账号自己的店面。
+		bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag("143441", "US"), nil)
+		lists.EXPECT().Send(gomock.Any()).Return(http.Result[[]byte]{StatusCode: 404}, nil)
+		Expect(store.countryCodeFromStoreFront("143465-2,34")).To(Equal("CN"))
+	})
+
+	It("resolves a phone-country storefront from the built-in table when Apple's list is gone", func() {
+		bags.EXPECT().Send(gomock.Any()).DoAndReturn(func(request http.Request) (http.Result[storefrontBagResult], error) {
+			endpoint, err := url.Parse(request.URL)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(endpoint.Query().Get("cc")).To(Equal("CN"))
+			return scopedStorefrontBag(nil, ""), nil
+		})
+		lists.EXPECT().Send(gomock.Any()).Return(http.Result[[]byte]{StatusCode: 404}, nil)
+		Expect(store.discoverStorefrontID("CN")).To(Equal("143465"))
+	})
+
+	It("retries bag discovery on a later call after repeated transport failures", func() {
+		failure := &http.TransportError{Err: errors.New("connection reset")}
+		bags.EXPECT().Send(gomock.Any()).Return(http.Result[storefrontBagResult]{}, failure).Times(storefrontDiscoveryAttempts)
+		bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag("143471", "VN"), nil)
 		_, err := store.countryCodeFromStoreFront("143471")
 		Expect(errors.Is(err, failure)).To(BeTrue())
+		Expect(store.countryCodeFromStoreFront("143471")).To(Equal("VN"))
+	})
+
+	It("retries a transient bag failure within the same call", func() {
+		gomock.InOrder(
+			bags.EXPECT().Send(gomock.Any()).Return(http.Result[storefrontBagResult]{}, &http.TransportError{Err: errors.New("connection reset")}),
+			bags.EXPECT().Send(gomock.Any()).Return(http.Result[storefrontBagResult]{StatusCode: 503}, nil),
+			bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag("143471", "VN"), nil),
+		)
 		Expect(store.countryCodeFromStoreFront("143471")).To(Equal("VN"))
 	})
 
@@ -138,7 +180,8 @@ var _ = Describe("Dynamic storefront discovery", func() {
 	DescribeTable("rejects unusable list responses without caching them", func(status int, body []byte, message string, attempts int) {
 		bags.EXPECT().Send(gomock.Any()).Return(scopedStorefrontBag(nil, ""), nil)
 		lists.EXPECT().Send(gomock.Any()).Return(http.Result[[]byte]{StatusCode: status, Data: body}, nil).Times(attempts)
-		_, err := store.countryCodeFromStoreFront("143441")
+		// 用内置表里没有的店面，才能走到列表失败这条错误分支。
+		_, err := store.countryCodeFromStoreFront("987654")
 		Expect(err).To(MatchError(ContainSubstring(message)))
 		Expect(store.storefrontListLoaded).To(BeFalse())
 	},
@@ -152,9 +195,16 @@ var _ = Describe("Dynamic storefront discovery", func() {
 		bag := scopedStorefrontBag(nil, "")
 		bag.Data.AvailableStorefrontsURL = endpoint
 		bags.EXPECT().Send(gomock.Any()).Return(bag, nil)
-		_, err := store.countryCodeFromStoreFront("143441")
+		_, err := store.countryCodeFromStoreFront("987654")
 		Expect(err).To(MatchError("invalid available-storefronts endpoint in bag"))
 	}, Entry("absent", ""), Entry("HTTP", "http://itunes.apple.com/storefronts"), Entry("credentials", "https://user@itunes.apple.com/storefronts"), Entry("foreign host", "https://apple.com.example.com/storefronts"), Entry("fragment", "https://itunes.apple.com/storefronts#other"), Entry("custom port", "https://itunes.apple.com:8080/storefronts"))
+
+	It("does not contact an untrusted list endpoint for a known storefront", func() {
+		bag := scopedStorefrontBag(nil, "")
+		bag.Data.AvailableStorefrontsURL = "https://evil.example/storefronts"
+		bags.EXPECT().Send(gomock.Any()).Return(bag, nil)
+		Expect(store.countryCodeFromStoreFront("143441")).To(Equal("US"))
+	})
 
 	DescribeTable("rejects malformed storefront identifiers before network access", func(value string) {
 		_, err := store.countryCodeFromStoreFront(value)
